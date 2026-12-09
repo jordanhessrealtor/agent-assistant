@@ -1197,6 +1197,20 @@ const server = http.createServer(async (req, res) => {
       saveStore(store);
       return redirect(res, "/app/leads");
     }
+    if (url.pathname === "/api/contacts/edit" && req.method === "POST") {
+      const body = await readBody(req);
+      const c = contactsOf(user).find((x) => x.id === body.get("id"));
+      if (c) {
+        const name = (body.get("name") || "").trim();
+        if (name) c.name = name;
+        c.phone = (body.get("phone") || "").trim();
+        c.email = (body.get("email") || "").trim();
+        c.source = (body.get("source") || "").trim();
+        c.note = (body.get("note") || "").trim();
+        saveStore(store);
+      }
+      return redirect(res, "/app/leads" + (c && c.stage === "purchased" ? "?view=past" : ""));
+    }
     if (url.pathname === "/api/contacts/contacted" && req.method === "POST") {
       const body = await readBody(req);
       const c = contactsOf(user).find((x) => x.id === body.get("id"));
@@ -1657,6 +1671,7 @@ const server = http.createServer(async (req, res) => {
           </div>
           ${c.is_new && c.email ? `<details><summary>Send the intro email</summary><form method="post" action="/api/contacts/intro"><input type="hidden" name="id" value="${c.id}"><textarea name="body" rows="6">${esc(defaultIntro(user, c))}</textarea><button class="btn primary" type="submit">Send intro email</button></form></details>` : ""}
           ${c.is_new && !c.email ? `<p class="muted">No email on file, so no intro email. Call or text them, then tap Mark contacted.</p>` : ""}
+          <details><summary>Edit</summary><form method="post" action="/api/contacts/edit"><input type="hidden" name="id" value="${c.id}"><input type="text" name="name" value="${esc(c.name)}"><input type="tel" name="phone" value="${esc(c.phone)}" placeholder="Phone"><input type="email" name="email" value="${esc(c.email)}" placeholder="Email"><input type="text" name="source" value="${esc(c.source)}" placeholder="Where they came from"><input type="text" name="note" value="${esc(c.note)}" placeholder="What they asked about"><button class="btn primary" type="submit">Save changes</button></form></details>
           <div class="acts">
             <form class="ifl" method="post" action="/api/contacts/stage"><input type="hidden" name="id" value="${c.id}"><select name="stage">${stageOptions(c)}</select> <button class="btn" type="submit">Set stage</button></form>
             <form class="ifl" method="post" action="/api/contacts/delete" onsubmit="return confirm('Delete this person and their follow-ups for good?')"><input type="hidden" name="id" value="${c.id}"><button class="btn" type="submit">Delete</button></form>
