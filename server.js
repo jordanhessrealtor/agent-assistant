@@ -70,6 +70,9 @@ function page(title, body) {
   return `<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Sora:wght@600;800&display=swap" rel="stylesheet">
 <title>${esc(title)}</title>
 <style>
   :root { color-scheme: light dark; }
@@ -80,6 +83,9 @@ function page(title, body) {
   .btn { display: inline-block; padding: 12px 18px; border-radius: 10px; border: 1px solid rgba(127,127,127,0.4); text-decoration: none; font-weight: 600; }
   .btn.primary { background: #1a73e8; color: #fff; border-color: #1a73e8; }
   .auth { max-width: 420px; margin: 5vh auto 0; text-align: center; }
+  .brand { font-family: "Sora", system-ui, sans-serif; font-weight: 800; font-size: 2.1rem; letter-spacing: -0.02em; margin: 0.1em 0 0; }
+  .brand .accent { color: #1a73e8; }
+  .tagline { font-family: "Sora", system-ui, sans-serif; font-weight: 600; font-size: 1.02rem; opacity: 0.85; margin: 0.35em 0 0.8em; }
   .gbtn { display: flex; align-items: center; justify-content: center; gap: 12px; width: 100%; padding: 13px 18px; margin-top: 18px; border-radius: 10px; border: 1px solid #dadce0; background: #fff; color: #1f1f1f; font-weight: 600; font-size: 1rem; text-decoration: none; box-sizing: border-box; }
   .gbtn svg { width: 20px; height: 20px; flex: none; }
   .or { display: flex; align-items: center; gap: 12px; margin: 20px 0 4px; opacity: 0.7; font-size: 0.8rem; }
@@ -191,6 +197,108 @@ async function inboxHighlights(store, user) {
   return out;
 }
 
+// ---------- email event finder ----------
+// Scans recent email for dated events and flags the ones missing from the
+// calendar, so the user can add them with one tap. (This mirrors the "watch
+// the inbox for dated events" workflow; in this web version the scan runs
+// when the user opens the app. Phone text messages cannot be read by a web
+// app at all; that needs a native phone app with SMS permission.)
+const MONTHS = { jan: 0, feb: 1, mar: 2, apr: 3, may: 4, jun: 5, jul: 6, aug: 7, sep: 8, oct: 9, nov: 10, dec: 11 };
+function parseCandidateDate(text, now) {
+  let m = text.match(/\b(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\.?\s+(\d{1,2})(?:st|nd|rd|th)?(?:,?\s+(\d{4}))?/i);
+  let month, day, year;
+  if (m) {
+    month = MONTHS[m[1].toLowerCase().slice(0, 3)];
+    day = Number(m[2]);
+    year = m[3] ? Number(m[3]) : null;
+  } else {
+    m = text.match(/\b(\d{1,2})\/(\d{1,2})\/(\d{4})\b/);
+    if (!m) return null;
+    month = Number(m[1]) - 1;
+    day = Number(m[2]);
+    year = Number(m[3]);
+  }
+  if (month < 0 || month > 11 || day < 1 || day > 31) return null;
+  if (!year) {
+    year = now.getFullYear();
+    if (new Date(year, month, day) < new Date(now.getFullYear(), now.getMonth(), now.getDate())) year += 1;
+  }
+  const t = text.match(/\b(\d{1,2})(?::(\d{2}))?\s*(am|pm)\b/i);
+  let hh = null, mm = 0;
+  if (t) {
+    hh = Number(t[1]) % 12;
+    if (t[3].toLowerCase() === "pm") hh += 12;
+    mm = t[2] ? Number(t[2]) : 0;
+  }
+  return { year, month, day, hh, mm };
+}
+async function eventsOnDay(store, user, { year, month, day }) {
+  const start = new Date(Date.UTC(year, month, day, 5, 0, 0));
+  const end = new Date(Date.UTC(year, month, day + 1, 5, 0, 0));
+  const params = new URLSearchParams({ timeMin: start.toISOString(), timeMax: end.toISOString(), singleEvents: "true", maxResults: "50" });
+  const data = await googleGet(store, user, `https://www.googleapis.com/calendar/v3/calendars/primary/events?${params}`);
+  return data.items || [];
+}
+// Candidates are stored on the user's record the moment they are detected,
+// with a status. "pending" ones are shown at the top of the Today page on
+// every visit until the user answers: Add (status "added") or No (status
+// "dismissed"). Answered ones never resurface.
+async function emailEventCandidates(store, user) {
+  user.candidates = user.candidates || [];
+  const known = new Set(user.candidates.map((c) => c.id));
+  const list = await googleGet(store, user, "https://gmail.googleapis.com/gmail/v1/users/me/messages?maxResults=25&q=" + encodeURIComponent("newer_than:7d"));
+  const now = new Date();
+  let changed = false;
+  for (const m of list.messages || []) {
+    if (known.has(m.id)) continue;
+    const msg = await googleGet(store, user, `https://gmail.googleapis.com/gmail/v1/users/me/messages/${m.id}?format=metadata&metadataHeaders=From&metadataHeaders=Subject`);
+    const headers = Object.fromEntries((msg.payload?.headers || []).map((h) => [h.name, h.value]));
+    const subject = headers.Subject || "";
+    const when = parseCandidateDate(`${subject} ${msg.snippet || ""}`, now);
+    if (!when) continue;
+    const dayEvents = await eventsOnDay(store, user, when).catch(() => []);
+    const words = subject.toLowerCase().replace(/[^a-z0-9 ]/g, " ").split(/\s+/).filter((w) => w.length > 3);
+    const already = dayEvents.some((ev) => {
+      const s = (ev.summary || "").toLowerCase();
+      return words.length && words.filter((w) => s.includes(w)).length >= Math.min(2, words.length);
+    });
+    if (already) continue;
+    const mm = String(when.month + 1).padStart(2, "0");
+    const dd = String(when.day).padStart(2, "0");
+    user.candidates.push({
+      id: m.id,
+      status: "pending",
+      detected_at: new Date().toISOString(),
+      title: subject.replace(/^(re|fwd?):\s*/i, "").trim() || "Event from email",
+      from: headers.From || "",
+      date: `${when.year}-${mm}-${dd}`,
+      time: when.hh === null ? "" : `${String(when.hh).padStart(2, "0")}:${String(when.mm).padStart(2, "0")}`,
+      label: new Date(when.year, when.month, when.day).toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric" }) + (when.hh === null ? "" : ` at ${when.hh % 12 || 12}:${String(when.mm).padStart(2, "0")} ${when.hh >= 12 ? "PM" : "AM"}`),
+    });
+    changed = true;
+  }
+  if (changed) saveStore(store);
+  return user.candidates.filter((c) => c.status === "pending").slice(0, 10);
+}
+async function addCalendarEvent(store, user, { title, date, time }) {
+  const event = time
+    ? { summary: title, start: { dateTime: `${date}T${time}:00`, timeZone: DEFAULT_TZ }, end: { dateTime: `${date}T${time}:00`, timeZone: DEFAULT_TZ } }
+    : { summary: title, start: { date }, end: { date } };
+  if (time) {
+    const [h, min] = time.split(":").map(Number);
+    const endH = String((h + 1) % 24).padStart(2, "0");
+    event.end.dateTime = `${date}T${endH}:${String(min).padStart(2, "0")}:00`;
+  }
+  const token = await accessToken(store, user);
+  const r = await fetch("https://www.googleapis.com/calendar/v3/calendars/primary/events", {
+    method: "POST",
+    headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+    body: JSON.stringify(event),
+  });
+  if (!r.ok) throw new Error(`calendar add failed: ${r.status}`);
+  return r.json();
+}
+
 // ---------- routes ----------
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, BASE_URL);
@@ -202,9 +310,9 @@ const server = http.createServer(async (req, res) => {
       const configured = Boolean(CLIENT_ID && CLIENT_SECRET);
       return sendHtml(res, 200, page("Agent Assistant", `
         <div class="auth">
-        <p class="eyebrow">Agent Assistant</p>
-        <h1>Link your Gmail</h1>
-        <p>Start here. Sign in with Google to connect your calendar, your email checks, and your client monitoring. Google shows your accounts and asks which one to use. The app never sees your password.</p>
+        <p class="brand">Agent <span class="accent">Assistant</span></p>
+        <p class="tagline">The real estate agent's perfect assistant.</p>
+        <p>Sign in with Google to connect your calendar, your email checks, and your client monitoring. Google shows your accounts and asks which one to use. The app never sees your password.</p>
         ${configured
           ? `<a class="gbtn" href="/auth/google"><svg viewBox="0 0 48 48" aria-hidden="true"><path fill="#FFC107" d="M43.6 20.1H42V20H24v8h11.3C33.7 32.7 29.2 36 24 36c-6.6 0-12-5.4-12-12s5.4-12 12-12c3.1 0 5.9 1.2 8 3l5.7-5.7C34.3 6.1 29.3 4 24 4 13 4 4 13 4 24s9 20 20 20 20-9 20-20c0-1.3-.1-2.6-.4-3.9z"/><path fill="#FF3D00" d="M6.3 14.7l6.6 4.8C14.7 15.1 19 12 24 12c3.1 0 5.9 1.2 8 3l5.7-5.7C34.3 6.1 29.3 4 24 4 16.3 4 9.7 8.3 6.3 14.7z"/><path fill="#4CAF50" d="M24 44c5.2 0 9.9-2 13.4-5.2l-6.2-5.2C29.2 35.1 26.7 36 24 36c-5.2 0-9.6-3.3-11.3-8l-6.5 5C9.5 39.6 16.2 44 24 44z"/><path fill="#1976D2" d="M43.6 20.1H42V20H24v8h11.3c-.8 2.2-2.2 4.2-4.1 5.6l6.2 5.2C36.9 39.2 44 34 44 24c0-1.3-.1-2.6-.4-3.9z"/></svg>Continue with Google</a><div class="or">OR</div><p class="muted">New here or already signed up, the same button does both. There is no separate log in.</p>`
           : `<div class="card"><strong>Almost ready.</strong><p class="muted">Google sign-in is not switched on yet. The app owner still needs to add the Google client ID and secret (see the setup steps in README.md).</p></div>`}
@@ -236,6 +344,7 @@ const server = http.createServer(async (req, res) => {
         refresh_token: tokens.refresh_token || existing.refresh_token || "",
         expires_at: Date.now() + (tokens.expires_in - 60) * 1000,
         followups: existing.followups || [],
+        candidates: existing.candidates || [],
         linked_at: existing.linked_at || new Date().toISOString(),
       };
       saveStore(store);
@@ -273,6 +382,29 @@ const server = http.createServer(async (req, res) => {
       }
       return redirect(res, "/app");
     }
+    if (url.pathname === "/api/calendar/add" && req.method === "POST") {
+      const body = await readBody(req);
+      const title = (body.get("title") || "").trim();
+      const date = (body.get("date") || "").trim();
+      const time = (body.get("time") || "").trim();
+      const cid = (body.get("cid") || "").trim();
+      if (title && /^\d{4}-\d{2}-\d{2}$/.test(date)) {
+        try {
+          await addCalendarEvent(store, user, { title, date, time });
+          const cand = (user.candidates || []).find((c) => c.id === cid);
+          if (cand) { cand.status = "added"; saveStore(store); }
+        } catch {
+          // Leave the candidate pending so the app keeps asking.
+        }
+      }
+      return redirect(res, "/app");
+    }
+    if (url.pathname === "/api/calendar/dismiss" && req.method === "POST") {
+      const body = await readBody(req);
+      const cand = (user.candidates || []).find((c) => c.id === (body.get("cid") || "").trim());
+      if (cand) { cand.status = "dismissed"; saveStore(store); }
+      return redirect(res, "/app");
+    }
     if (url.pathname === "/api/followups/toggle" && req.method === "POST") {
       const body = await readBody(req);
       const item = user.followups.find((f) => f.id === body.get("id"));
@@ -281,9 +413,10 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (url.pathname === "/app") {
-      let events = [], emails = [], dataError = "";
+      let events = [], emails = [], candidates = [], dataError = "";
       try {
         [events, emails] = await Promise.all([todayEvents(store, user), inboxHighlights(store, user)]);
+        candidates = await emailEventCandidates(store, user).catch(() => []);
       } catch (e) {
         dataError = String(e.message || e);
       }
@@ -300,6 +433,11 @@ const server = http.createServer(async (req, res) => {
         <h1>Today</h1>
         <p class="muted">Signed in as ${esc(user.name || user.email)} (${esc(user.email)}). <a href="/auth/signout">Sign out</a> · <a href="/auth/disconnect">Disconnect this Google account</a></p>
         ${dataError ? `<div class="card"><strong>Could not load Google data.</strong><br><span class="muted">${esc(dataError)}</span><br><span class="muted">If this keeps happening, disconnect and sign in again so Google renews access.</span></div>` : ""}
+        ${candidates.length ? `<h2>Needs your answer</h2>
+        <p class="muted">Found in your email and not on your calendar. These stay here until you answer each one.</p>
+        ${candidates.map((c) => `<div class="card"><strong>${esc(c.title)}</strong><br><span class="muted">${esc(c.label)} · from ${esc(c.from)}</span><br>
+          <form class="inline" method="post" action="/api/calendar/add"><input type="hidden" name="cid" value="${esc(c.id)}"><input type="hidden" name="title" value="${esc(c.title)}"><input type="hidden" name="date" value="${esc(c.date)}"><input type="hidden" name="time" value="${esc(c.time)}"><button class="btn primary" type="submit">Add to calendar</button></form>
+          <form class="inline" method="post" action="/api/calendar/dismiss"><input type="hidden" name="cid" value="${esc(c.id)}"><button class="btn" type="submit">No</button></form></div>`).join("")}` : ""}
         <h2>Calendar today</h2>
         ${events.length ? `<ul>${events.map((ev) => `<li><strong>${esc(fmtTime(ev))}</strong> ${esc(ev.summary || "(no title)")}${ev.location ? ` <span class="muted">${esc(ev.location)}</span>` : ""}</li>`).join("")}</ul>` : `<p class="muted">Nothing on the calendar today.</p>`}
         <h2>Email checks</h2>
