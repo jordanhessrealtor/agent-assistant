@@ -186,6 +186,7 @@ function page(title, body) {
   .caln { position: absolute; top: 2px; right: 5px; font-size: 0.68rem; font-weight: 700; opacity: 0.85; }
   .stlogo { font-family: "Sora", system-ui, sans-serif; font-weight: 800; font-size: 1.65rem; letter-spacing: -0.5px; color: #0b5cad; }
   .stlogo span { color: #57b6e5; }
+  .tile .stlogo { font-size: 1.12rem; letter-spacing: -0.3px; }
   .back { text-decoration: none; font-size: 0.95rem; }
   ul { padding-left: 1.1em; } li { margin: 0.35em 0; }
   input[type=email], input[type=text], input[type=password], input[type=datetime-local], input[type=date], input[type=time], textarea { width: 100%; padding: 10px; border-radius: 8px; border: 1px solid rgba(127,127,127,0.5); box-sizing: border-box; font: inherit; margin: 4px 0; }
@@ -895,6 +896,24 @@ function wallToInstant(tz, dateStr, timeStr) {
   return new Date(guess - off).toISOString();
 }
 
+// ---------- Email snoozes ----------
+// Skip is a 12 hour snooze, never permanent. Entries are { id, at }.
+// Older entries stored as bare id strings count as already expired.
+const SNOOZE_MS = 12 * 60 * 60 * 1000;
+function activeSnoozes(user) {
+  const now = Date.now();
+  return (user.flow_skips || []).filter((s) => s && typeof s === "object" && s.at && now - s.at < SNOOZE_MS);
+}
+function snoozeIdSet(user) { return new Set(activeSnoozes(user).map((s) => s.id)); }
+function addSnooze(user, mid) {
+  const rest = (user.flow_skips || []).filter((s) => (s && typeof s === "object" ? s.id : s) !== mid);
+  rest.push({ id: mid, at: Date.now() });
+  user.flow_skips = rest;
+}
+function removeSnooze(user, mid) {
+  if (user.flow_skips) user.flow_skips = user.flow_skips.filter((s) => (s && typeof s === "object" ? s.id : s) !== mid);
+}
+
 async function addCalendarEvent(store, user, { title, date, time, endTime, location, description }) {
   const event = time
     ? { summary: title, start: { dateTime: `${date}T${time}:00`, timeZone: DEFAULT_TZ }, end: { dateTime: `${date}T${time}:00`, timeZone: DEFAULT_TZ } }
@@ -1118,6 +1137,19 @@ const server = http.createServer(async (req, res) => {
       }
       return redirect(res, "/app/emails");
     }
+    if (url.pathname === "/api/calendar/manual-add" && req.method === "POST") {
+      const body = await readBody(req);
+      const title = (body.get("title") || "").trim();
+      const date = (body.get("date") || "").trim();
+      const time = (body.get("time") || "").trim();
+      const endTime = (body.get("end_time") || "").trim();
+      if (title && /^\d{4}-\d{2}-\d{2}$/.test(date)) {
+        await addCalendarEvent(store, user, { title, date, time: time || undefined, endTime: endTime || undefined }).catch(() => {});
+        user.scan_cache = null;
+        saveStore(store);
+      }
+      return redirect(res, "/app/calendar");
+    }
     if (url.pathname === "/api/calendar/dismiss" && req.method === "POST") {
       const body = await readBody(req);
       const cand = (user.candidates || []).find((c) => c.id === (body.get("cid") || "").trim());
@@ -1209,8 +1241,7 @@ const server = http.createServer(async (req, res) => {
       const body = await readBody(req);
       const mid = (body.get("mid") || "").trim();
       if (mid) {
-        if (!user.flow_skips) user.flow_skips = [];
-        if (!user.flow_skips.includes(mid)) user.flow_skips.push(mid);
+        addSnooze(user, mid);
         user.scan_cache = null;
         saveStore(store);
       }
@@ -1219,7 +1250,7 @@ const server = http.createServer(async (req, res) => {
     if (url.pathname === "/api/emails/unskip" && req.method === "POST") {
       const body = await readBody(req);
       const mid = (body.get("mid") || "").trim();
-      if (mid && user.flow_skips) { user.flow_skips = user.flow_skips.filter((x) => x !== mid); user.scan_cache = null; saveStore(store); }
+      if (mid) { removeSnooze(user, mid); user.scan_cache = null; saveStore(store); }
       return redirect(res, "/app/emails");
     }
     if (url.pathname === "/api/emails/read" && req.method === "POST") {
@@ -1228,7 +1259,7 @@ const server = http.createServer(async (req, res) => {
       if (mid) {
         if (!user.flow_done) user.flow_done = [];
         if (!user.flow_done.includes(mid)) user.flow_done.push(mid);
-        if (user.flow_skips) user.flow_skips = user.flow_skips.filter((x) => x !== mid);
+        removeSnooze(user, mid);
         user.scan_cache = null;
         await markRead(store, user, mid).catch(() => {});
         saveStore(store);
@@ -1242,7 +1273,7 @@ const server = http.createServer(async (req, res) => {
         if (!user.flow_done) user.flow_done = [];
         if (!user.flow_done.includes(mid)) user.flow_done.push(mid);
         if (user.flow_done.length > 200) user.flow_done = user.flow_done.slice(-200);
-        if (user.flow_skips) user.flow_skips = user.flow_skips.filter((x) => x !== mid);
+        removeSnooze(user, mid);
         if (user.suggestions) delete user.suggestions[mid];
         saveStore(store);
         await markRead(store, user, mid).catch(() => {});
@@ -1252,8 +1283,7 @@ const server = http.createServer(async (req, res) => {
     if (url.pathname === "/api/flow/skip" && req.method === "POST") {
       const body = await readBody(req);
       const mid = (body.get("mid") || "").trim();
-      if (!user.flow_skips) user.flow_skips = [];
-      if (mid && !user.flow_skips.includes(mid)) { user.flow_skips.push(mid); saveStore(store); }
+      if (mid) { addSnooze(user, mid); saveStore(store); }
       return redirect(res, "/app/flow");
     }
     if (url.pathname === "/api/flow/reset" && req.method === "POST") {
@@ -1338,11 +1368,10 @@ const server = http.createServer(async (req, res) => {
           <a class="tile" href="/app/leads">${badge(dueNow.length)}<div class="tic">🎯</div><div class="tname">Lead follow-ups</div><div class="tsub">${dueNow.length ? `${dueNow.length} due now · ${open.length} open` : `${open.length} open`}</div></a>
           <a class="tile" href="/app/connections"><div class="tic">🔗</div><div class="tname">Connections</div><div class="tsub">${user.ai_key ? "Google and AI connected" : "Google connected"}</div></a>
           <a class="tile" href="/app/files"><div class="tic">📁</div><div class="tname">Files</div><div class="tsub">Your Google Drive</div></a>
-          <a class="tile" href="/app/settings"><div class="tic">⚙️</div><div class="tname">Settings</div><div class="tsub">Notifications, replies, out of office</div></a>
+          <a class="tile" href="https://agent.showingtime.com" target="_blank" rel="noopener"><div class="stlogo">Showing<span>Time</span></div><div class="tname">Schedule a showing</div><div class="tsub">Opens ShowingTime in a new tab</div></a>
           <a class="tile wide" href="sms:"><div class="tic">💬</div><div class="tname">Text messages</div><div class="tsub">Opens your messaging app</div></a>
-          <a class="tile wide" href="https://agent.showingtime.com" target="_blank" rel="noopener"><div class="stlogo">Showing<span>Time</span></div><div class="tname">Schedule a showing</div><div class="tsub">Opens ShowingTime in a new tab</div></a>
+          <a class="tile wide" href="/app/settings"><div class="tic">⚙️</div><div class="tname">Settings</div><div class="tsub">Notifications, replies, out of office</div></a>
         </div>
-        <div class="card"><strong>🔔 Notifications and settings</strong><br><span class="muted">Turn on device notifications, choose what buzzes you, and set up your out of office reply.</span><br><a href="/app/settings">Open Settings</a></div>
       `));
       }
 
@@ -1355,9 +1384,10 @@ const server = http.createServer(async (req, res) => {
       }
 
       if (url.pathname === "/app/emails") {
-        const skipSet = new Set(user.flow_skips || []);
-        const activeMail = emails.filter((m) => !skipSet.has(m.id));
-        const skippedMail = emails.filter((m) => skipSet.has(m.id));
+        const skipSet = snoozeIdSet(user);
+        const doneSet = new Set(user.flow_done || []);
+        const activeMail = emails.filter((m) => m.unread && !doneSet.has(m.id) && !skipSet.has(m.id));
+        const skippedMail = emails.filter((m) => m.unread && !doneSet.has(m.id) && skipSet.has(m.id));
         return sendHtml(res, 200, page("Emails", `
         ${head("Emails")}
         ${errCard}
@@ -1368,6 +1398,7 @@ const server = http.createServer(async (req, res) => {
           <form class="inline" method="post" action="/api/calendar/add"><input type="hidden" name="cid" value="${esc(c.id)}"><input type="hidden" name="title" value="${esc(c.title)}"><input type="hidden" name="date" value="${esc(c.date)}"><input type="hidden" name="time" value="${esc(c.time)}"><button class="btn primary" type="submit">Add to calendar</button></form>
           <form class="inline" method="post" action="/api/calendar/dismiss"><input type="hidden" name="cid" value="${esc(c.id)}"><button class="btn" type="submit">No</button></form></div>`).join("")}` : `<p class="muted">Nothing waiting on your answer.</p>`}
         <h2>Email checks</h2>
+        <p class="muted">Unread only. Skip shelves an email for 12 hours, then it comes back if it is still unread. Mark as read, or sending a reply, takes it off this list for good.</p>
         ${!user.ai_key ? `<div class="card"><strong>Suggested replies and email summaries need Claude.</strong><br><span class="muted">Connect your Claude account with an API key and both switch on.</span><br><a href="/app/connections">Set it up on Connections</a></div>` : ""}
         ${activeMail.length ? activeMail.map((m) => {
           const s = (user.suggestions || {})[m.id];
@@ -1379,8 +1410,8 @@ const server = http.createServer(async (req, res) => {
             : `<div class="card">${s.action ? `<strong>Suggested move:</strong> ${esc(s.action)}<br>` : ""}<form method="post" action="/api/ai/send"><input type="hidden" name="mid" value="${esc(m.id)}"><textarea name="body" rows="7">${esc(s.draft)}</textarea><button class="btn primary" type="submit">Send reply</button></form><form class="inline" method="post" action="/api/ai/dismiss"><input type="hidden" name="mid" value="${esc(m.id)}"><button class="btn" type="submit">Dismiss</button></form></div>`;
           const replyUi = `<div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px"><button class="btn" type="button" data-replybtn="replybox-${esc(m.id)}">Reply</button><form method="post" action="/api/emails/skip" style="margin:0"><input type="hidden" name="mid" value="${esc(m.id)}"><button class="btn" type="submit">Skip</button></form><form method="post" action="/api/emails/read" style="margin:0"><input type="hidden" name="mid" value="${esc(m.id)}"><button class="btn" type="submit">Mark as read</button></form></div><div id="replybox-${esc(m.id)}" style="display:none"><form method="post" action="/api/emails/reply"><input type="hidden" name="mid" value="${esc(m.id)}"><textarea name="body" rows="4" id="reply-${esc(m.id)}" placeholder="Type a reply, or tap Speak and talk"></textarea><button class="btn" type="button" data-mic="reply-${esc(m.id)}">🎤 Speak</button> <button class="btn primary" type="submit">Send reply</button></form></div>`;
           return `<div class="card" id="mail-${esc(m.id)}"><strong>${m.unread ? "New · " : ""}${esc(m.subject)}</strong><br><span class="muted">${esc(senderName(m.from))}${fmtMailDate(m.date) ? ` · ${esc(fmtMailDate(m.date))}` : ""}</span>${suggestUi ? `<br>${suggestUi}` : ""}${card}${replyUi}</div>`;
-        }).join("") : `<p class="muted">${emails.length ? "Everything left is skipped for now." : "No recent email."}</p>`}
-        ${skippedMail.length ? `<h3>Skipped for now (${skippedMail.length})</h3>${skippedMail.map((m) => `<div class="card"><strong>${esc(m.subject)}</strong><br><span class="muted">${esc(senderName(m.from))}</span><br><form class="inline" method="post" action="/api/emails/unskip"><input type="hidden" name="mid" value="${esc(m.id)}"><button class="btn" type="submit">Unskip</button></form></div>`).join("")}` : ""}
+        }).join("") : `<p class="muted">${skippedMail.length ? "Everything unread is skipped for now. Skipped emails come back on their own after 12 hours." : "No unread email waiting. Once you read or reply to an email here, it leaves this list for good."}</p>`}
+        ${skippedMail.length ? `<h3>Skipped for now (${skippedMail.length})</h3><p class="muted">These come back on their own after 12 hours, or bring one back now.</p>${skippedMail.map((m) => `<div class="card"><strong>${esc(m.subject)}</strong><br><span class="muted">${esc(senderName(m.from))}</span><br><form class="inline" method="post" action="/api/emails/unskip"><input type="hidden" name="mid" value="${esc(m.id)}"><button class="btn" type="submit">Unskip</button></form></div>`).join("")}` : ""}
         <script>
         document.querySelectorAll("[data-replybtn]").forEach(function (b) { b.addEventListener("click", function () { var box = document.getElementById(b.getAttribute("data-replybtn")); if (!box) return; box.style.display = box.style.display === "none" ? "block" : "none"; if (box.style.display === "block") { var ta = box.querySelector("textarea"); if (ta) ta.focus(); } }); });
         document.querySelectorAll("[data-mic]").forEach(function (btn) { var SR = window.SpeechRecognition || window.webkitSpeechRecognition; if (!SR) { btn.style.display = "none"; return; } btn.addEventListener("click", function () { var ta = document.getElementById(btn.getAttribute("data-mic")); if (!ta) return; var rec = new SR(); rec.lang = "en-US"; rec.interimResults = false; btn.textContent = "Listening, tap to stop"; rec.onresult = function (ev) { var t = ""; for (var i = 0; i < ev.results.length; i++) { t += ev.results[i][0].transcript; } ta.value = (ta.value ? ta.value.replace(/\s+$/, "") + " " : "") + t; ta.focus(); }; var done = function () { btn.textContent = "🎤 Speak"; }; rec.onend = done; rec.onerror = done; try { rec.start(); } catch (e) {} }); });
@@ -1424,6 +1455,21 @@ const server = http.createServer(async (req, res) => {
         ${calError ? `<div class="card"><span class="muted">${esc(calError)}</span></div>` : `<h3>${esc(selLabel)}</h3>${dayEvents.length ? `<ul>${dayEvents.map((ev) => `<li><strong>${esc(fmtTime(ev))}</strong> ${esc(ev.summary || "(no title)")}${ev.location ? ` <span class="muted">${esc(ev.location)}</span>` : ""}</li>`).join("")}</ul>` : `<p class="muted">Nothing that day.</p>`}`}
         ${autoAdded.length ? `<h2>Added for you</h2>
         ${autoAdded.map((c) => `<div class="card"><strong>${esc(plain(c.title))}</strong><br><span class="muted">${esc(c.label)} · ${esc(c.note || "Added to your calendar.")}</span></div>`).join("")}` : ""}
+        <h2>Add an event</h2>
+        <form method="post" action="/api/calendar/manual-add">
+          <input type="text" name="title" id="cal-title" placeholder="Event title, type it or tap Speak" required>
+          <button class="btn" type="button" data-mic="cal-title">🎤 Speak</button>
+          <span class="muted">Day</span>
+          <input type="date" name="date" value="${esc(selDay)}" required>
+          <span class="muted">Starts</span>
+          <input type="time" name="time">
+          <span class="muted">Ends (optional, defaults to one hour)</span>
+          <input type="time" name="end_time">
+          <button class="btn primary" type="submit">Add to calendar</button>
+        </form>
+        <script>
+        document.querySelectorAll("[data-mic]").forEach(function (btn) { var SR = window.SpeechRecognition || window.webkitSpeechRecognition; if (!SR) { btn.style.display = "none"; return; } btn.addEventListener("click", function () { var ta = document.getElementById(btn.getAttribute("data-mic")); if (!ta) return; var rec = new SR(); rec.lang = "en-US"; rec.interimResults = false; btn.textContent = "Listening, tap to stop"; rec.onresult = function (ev) { var t = ""; for (var i = 0; i < ev.results.length; i++) { t += ev.results[i][0].transcript; } ta.value = (ta.value ? ta.value.replace(/\s+$/, "") + " " : "") + t; ta.focus(); }; var doneFn = function () { btn.textContent = "🎤 Speak"; }; rec.onend = doneFn; rec.onerror = doneFn; try { rec.start(); } catch (e) {} }); });
+        </script>
       `));
       }
 
@@ -1432,7 +1478,8 @@ const server = http.createServer(async (req, res) => {
         ${head("Lead follow-ups")}
         <h2>Follow-ups (${open.length} open)</h2>
         <form method="post" action="/api/followups">
-          <input type="text" name="text" placeholder="Follow up with, e.g. Call the TC about Friday's closing" required>
+          <input type="text" name="text" id="fu-text" placeholder="Follow up with, e.g. Call the TC about Friday's closing" required>
+          <button class="btn" type="button" data-mic="fu-text">🎤 Speak</button>
           <span class="muted">When (optional)</span>
           <input type="datetime-local" name="due">
           <input type="text" name="note" placeholder="Brief note (optional)">
@@ -1443,6 +1490,9 @@ const server = http.createServer(async (req, res) => {
           return `<div class="card"><form method="post" action="/api/followups/toggle"><input type="hidden" name="id" value="${f.id}"><label><input type="checkbox" onchange="this.form.submit()"> ${esc(f.text)}</label></form>${f.due ? `<span class="muted">${overdue ? "<strong>Due now:</strong> " : "Due "}${esc(dueLabel(f))}</span>` : ""}${f.note ? `<br><span class="muted">${esc(f.note)}</span>` : ""}</div>`;
         }).join("")}
         ${done.map((f) => `<form method="post" action="/api/followups/toggle"><input type="hidden" name="id" value="${f.id}"><label class="done"><input type="checkbox" checked onchange="this.form.submit()"> ${esc(f.text)}</label></form>`).join("")}
+        <script>
+        document.querySelectorAll("[data-mic]").forEach(function (btn) { var SR = window.SpeechRecognition || window.webkitSpeechRecognition; if (!SR) { btn.style.display = "none"; return; } btn.addEventListener("click", function () { var ta = document.getElementById(btn.getAttribute("data-mic")); if (!ta) return; var rec = new SR(); rec.lang = "en-US"; rec.interimResults = false; btn.textContent = "Listening, tap to stop"; rec.onresult = function (ev) { var t = ""; for (var i = 0; i < ev.results.length; i++) { t += ev.results[i][0].transcript; } ta.value = (ta.value ? ta.value.replace(/\s+$/, "") + " " : "") + t; ta.focus(); }; var doneFn = function () { btn.textContent = "🎤 Speak"; }; rec.onend = doneFn; rec.onerror = doneFn; try { rec.start(); } catch (e) {} }); });
+        </script>
       `));
       }
 
@@ -1561,9 +1611,10 @@ const server = http.createServer(async (req, res) => {
       if (url.pathname === "/app/flow") {
         let unread = [], flowError = "";
         try { unread = await unreadMessages(store, user); } catch (e) { flowError = String(e.message || e); }
-        const skips = user.flow_skips || [];
+        const skips = activeSnoozes(user);
+        const skipIds = new Set(skips.map((s) => s.id));
         const doneIds = user.flow_done || [];
-        const queue = unread.filter((m) => !skips.includes(m.id) && !doneIds.includes(m.id));
+        const queue = unread.filter((m) => !skipIds.has(m.id) && !doneIds.includes(m.id));
         const handledHere = unread.filter((m) => doneIds.includes(m.id)).length;
         let inner = "";
         if (flowError) {
