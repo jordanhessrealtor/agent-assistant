@@ -576,7 +576,7 @@ async function monthEvents(store, user, y, mo) {
   return byDay;
 }
 async function inboxHighlights(store, user) {
-  const list = await googleGet(store, user, "https://gmail.googleapis.com/gmail/v1/users/me/messages?maxResults=10");
+  const list = await googleGet(store, user, "https://gmail.googleapis.com/gmail/v1/users/me/messages?maxResults=25&q=" + encodeURIComponent("in:inbox is:unread"));
   const msgs = await Promise.all((list.messages || []).map((m) =>
     googleGet(store, user, `https://gmail.googleapis.com/gmail/v1/users/me/messages/${m.id}?format=metadata&metadataHeaders=From&metadataHeaders=Subject&metadataHeaders=Date`).catch(() => null)
   ));
@@ -1344,7 +1344,9 @@ const server = http.createServer(async (req, res) => {
       for (const c of candidates) {
         notes.push({ href: `/app/emails#cand-${esc(c.id)}`, title: `Email from ${senderName(c.from)}, add to calendar?`, sub: `${plain(c.title)} · ${c.label}` });
       }
-      for (const m of emails.filter((e) => e.unread && !AUTOMATED_FROM.test(e.from)).slice(0, 10)) {
+      const doneIdSet = new Set(user.flow_done || []);
+      const snoozeIds = snoozeIdSet(user);
+      for (const m of emails.filter((e) => e.unread && !doneIdSet.has(e.id) && !snoozeIds.has(e.id) && !AUTOMATED_FROM.test(e.from)).slice(0, 10)) {
         notes.push({ href: `/app/emails#mail-${esc(m.id)}`, title: `New email from ${senderName(m.from)}`, sub: m.subject });
       }
       const head = (title) => `
@@ -1355,6 +1357,16 @@ const server = http.createServer(async (req, res) => {
 
       if (url.pathname === "/app") {
         const badge = (n) => (n > 0 ? `<span class="badge">${n}</span>` : "");
+        const nowMs2 = Date.now();
+        const eventsLeft = events.filter((ev) => {
+          const endIso = (ev.end && (ev.end.dateTime || ev.end.date)) || "";
+          const startIso = (ev.start && (ev.start.dateTime || ev.start.date)) || "";
+          const iso = endIso || startIso;
+          if (!iso) return true;
+          if (!iso.includes("T")) return true;
+          const t = new Date(iso).getTime();
+          return isNaN(t) || t > nowMs2;
+        });
         return sendHtml(res, 200, page("Today", `
         <p class="eyebrow">Agent Assistant</p>
         <h1>Today</h1>
@@ -1364,7 +1376,7 @@ const server = http.createServer(async (req, res) => {
         <p><a class="btn ${notes.length ? "primary" : ""}" href="/app/notifications">🔔 Notifications${notes.length ? ` · ${notes.length} waiting` : ""}</a></p>
         <div class="tiles">
           <a class="tile" href="/app/emails">${badge(candidates.length)}<div class="tic">📧</div><div class="tname">Emails</div><div class="tsub">${candidates.length ? `${candidates.length} waiting on your answer` : "Invites and scheduling offers"}</div></a>
-          <a class="tile" href="/app/calendar">${badge(events.length)}<div class="tic">📅</div><div class="tname">Calendar</div><div class="tsub">${events.length} event${events.length === 1 ? "" : "s"} today</div></a>
+          <a class="tile" href="/app/calendar">${badge(eventsLeft.length)}<div class="tic">📅</div><div class="tname">Calendar</div><div class="tsub">${events.length === 0 ? "No events today" : eventsLeft.length ? `${eventsLeft.length} event${eventsLeft.length === 1 ? "" : "s"} left today` : "All done today"}</div></a>
           <a class="tile" href="/app/leads">${badge(dueNow.length)}<div class="tic">🎯</div><div class="tname">Lead follow-ups</div><div class="tsub">${dueNow.length ? `${dueNow.length} due now · ${open.length} open` : `${open.length} open`}</div></a>
           <a class="tile" href="/app/connections"><div class="tic">🔗</div><div class="tname">Connections</div><div class="tsub">${user.ai_key ? "Google and AI connected" : "Google connected"}</div></a>
           <a class="tile" href="/app/files"><div class="tic">📁</div><div class="tname">Files</div><div class="tsub">Your Google Drive</div></a>
