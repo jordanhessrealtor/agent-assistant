@@ -217,12 +217,27 @@ function parseCandidateDate(text, now) {
     month = MONTHS[m[1].toLowerCase().slice(0, 3)];
     day = Number(m[2]);
     year = m[3] ? Number(m[3]) : null;
-  } else {
-    m = text.match(/\b(\d{1,2})\/(\d{1,2})\/(\d{4})\b/);
-    if (!m) return null;
+  } else if ((m = text.match(/\b(\d{1,2})\/(\d{1,2})\/(\d{4})\b/))) {
     month = Number(m[1]) - 1;
     day = Number(m[2]);
     year = Number(m[3]);
+  } else {
+    const rel = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+    const wd = text.match(/\b(sunday|monday|tuesday|wednesday|thursday|friday|saturday)\b/i);
+    if (/\btomorrow\b/i.test(text)) {
+      rel.setDate(rel.getDate() + 1);
+    } else if (/\btoday\b/i.test(text)) {
+      // rel is already today
+    } else if (wd) {
+      const target = ["sunday", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday"].indexOf(wd[1].toLowerCase());
+      let add = (target - rel.getDay() + 7) % 7;
+      rel.setDate(rel.getDate() + add);
+    } else {
+      return null;
+    }
+    month = rel.getMonth();
+    day = rel.getDate();
+    year = rel.getFullYear();
   }
   if (month < 0 || month > 11 || day < 1 || day > 31) return null;
   if (!year) {
@@ -235,6 +250,18 @@ function parseCandidateDate(text, now) {
     hh = Number(t[1]) % 12;
     if (t[3].toLowerCase() === "pm") hh += 12;
     mm = t[2] ? Number(t[2]) : 0;
+  } else {
+    // Bare-hour scheduling talk ("Thursday at 2", "tomorrow at 1") rarely
+    // carries am/pm. Read 1-6 as PM and 7-12 as AM/noon, the usual business
+    // meaning; the time is shown on the candidate before anything is added.
+    const bare = text.match(/\bat\s+(\d{1,2})(?::(\d{2}))?\b/i);
+    if (bare) {
+      const raw = Number(bare[1]);
+      if (raw >= 1 && raw <= 12) {
+        hh = raw >= 1 && raw <= 6 ? raw + 12 : raw;
+        mm = bare[2] ? Number(bare[2]) : 0;
+      }
+    }
   }
   return { year, month, day, hh, mm };
 }
@@ -364,7 +391,7 @@ const CONFIRM_SUBJECT = /^(re:\s*)?(confirmed|confirmation|receipt|invoice|payme
 async function emailEventCandidates(store, user) {
   user.candidates = user.candidates || [];
   const known = new Set(user.candidates.map((c) => c.id));
-  const list = await googleGet(store, user, "https://gmail.googleapis.com/gmail/v1/users/me/messages?maxResults=25&q=" + encodeURIComponent("newer_than:7d"));
+  const list = await googleGet(store, user, "https://gmail.googleapis.com/gmail/v1/users/me/messages?maxResults=50&q=" + encodeURIComponent("newer_than:7d"));
   const now = new Date();
   const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
   const horizon = new Date(today); horizon.setDate(horizon.getDate() + 30);
@@ -407,15 +434,27 @@ async function emailEventCandidates(store, user) {
       }
       continue;
     }
-    if (AUTOMATED_FROM.test(from)) continue;
-    if (CONFIRM_SUBJECT.test(subject)) continue;
-    const when = parseCandidateDate(`${subject} ${msg.snippet || ""}`, now);
+    const text = `${subject} ${msg.snippet || ""}`;
+    const hasIcs = JSON.stringify(msg.payload || {}).includes(".ics");
+    const isInvite = /^Invitation:/i.test(subject) || /calendar-notification@google\.com/i.test(from) || hasIcs;
+    if (!isInvite && AUTOMATED_FROM.test(from)) continue;
+    if (!isInvite && CONFIRM_SUBJECT.test(subject)) continue;
+    const isSchedulingAsk = /(would .{0,40} work|does .{0,40} work|how about|are you (free|available)|can (we|you) (meet|talk|call)|let'?s (meet|schedule|get together)|tomorrow at \d|today at \d|\b(sunday|monday|tuesday|wednesday|thursday|friday|saturday) at \d)/i.test(text);
+    if (!isInvite && !isSchedulingAsk) continue;
+    const when = parseCandidateDate(text, now);
     if (!when || when.hh === null) continue;
     const candDate = new Date(when.year, when.month, when.day);
     if (candDate < today || candDate > horizon) continue;
     const dayEvents = await eventsOnDay(store, user, when).catch(() => []);
     const words = titleWords(subject);
-    const already = dayEvents.some((ev) => summaryMatches(ev.summary, words));
+    const candMins = when.hh * 60 + when.mm;
+    const already = dayEvents.some((ev) => {
+      if (summaryMatches(ev.summary, words)) return true;
+      if (!ev.start?.dateTime) return false;
+      const wall = new Date(ev.start.dateTime).toLocaleTimeString("en-US", { hour12: false, hour: "2-digit", minute: "2-digit", timeZone: DEFAULT_TZ });
+      const [eh, em] = wall.split(":").map(Number);
+      return Math.abs(eh * 60 + em - candMins) <= 30;
+    });
     if (already) continue;
     const mm = String(when.month + 1).padStart(2, "0");
     const dd = String(when.day).padStart(2, "0");
