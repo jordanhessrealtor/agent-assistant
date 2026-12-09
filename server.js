@@ -129,6 +129,7 @@ function authUrl() {
 async function exchangeCode(code) {
   const r = await fetch("https://oauth2.googleapis.com/token", {
     method: "POST",
+    signal: AbortSignal.timeout(10000),
     headers: { "Content-Type": "application/x-www-form-urlencoded" },
     body: new URLSearchParams({
       code,
@@ -144,6 +145,7 @@ async function exchangeCode(code) {
 async function refreshAccessToken(user) {
   const r = await fetch("https://oauth2.googleapis.com/token", {
     method: "POST",
+    signal: AbortSignal.timeout(10000),
     headers: { "Content-Type": "application/x-www-form-urlencoded" },
     body: new URLSearchParams({
       refresh_token: user.refresh_token,
@@ -166,7 +168,7 @@ async function accessToken(store, user) {
 }
 async function googleGet(store, user, url) {
   const token = await accessToken(store, user);
-  const r = await fetch(url, { headers: { Authorization: `Bearer ${token}` } });
+  const r = await fetch(url, { headers: { Authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(8000) });
   if (!r.ok) throw new Error(`google api ${r.status}: ${await r.text()}`);
   return r.json();
 }
@@ -189,9 +191,12 @@ async function todayEvents(store, user) {
 }
 async function inboxHighlights(store, user) {
   const list = await googleGet(store, user, "https://gmail.googleapis.com/gmail/v1/users/me/messages?maxResults=10");
+  const msgs = await Promise.all((list.messages || []).map((m) =>
+    googleGet(store, user, `https://gmail.googleapis.com/gmail/v1/users/me/messages/${m.id}?format=metadata&metadataHeaders=From&metadataHeaders=Subject&metadataHeaders=Date`).catch(() => null)
+  ));
   const out = [];
-  for (const m of list.messages || []) {
-    const msg = await googleGet(store, user, `https://gmail.googleapis.com/gmail/v1/users/me/messages/${m.id}?format=metadata&metadataHeaders=From&metadataHeaders=Subject&metadataHeaders=Date`);
+  for (const msg of msgs) {
+    if (!msg) continue;
     const headers = Object.fromEntries((msg.payload?.headers || []).map((h) => [h.name, h.value]));
     out.push({ from: headers.From || "", subject: headers.Subject || "(no subject)", date: headers.Date || "", unread: (msg.labelIds || []).includes("UNREAD") });
   }
@@ -250,9 +255,16 @@ async function emailEventCandidates(store, user) {
   const list = await googleGet(store, user, "https://gmail.googleapis.com/gmail/v1/users/me/messages?maxResults=25&q=" + encodeURIComponent("newer_than:7d"));
   const now = new Date();
   let changed = false;
-  for (const m of list.messages || []) {
-    if (known.has(m.id)) continue;
-    const msg = await googleGet(store, user, `https://gmail.googleapis.com/gmail/v1/users/me/messages/${m.id}?format=metadata&metadataHeaders=From&metadataHeaders=Subject`);
+  const fresh = (list.messages || []).filter((m) => !known.has(m.id));
+  const msgs = await Promise.all(fresh.map((m) =>
+    googleGet(store, user, `https://gmail.googleapis.com/gmail/v1/users/me/messages/${m.id}?format=metadata&metadataHeaders=From&metadataHeaders=Subject`)
+      .then((msg) => ({ id: m.id, msg }))
+      .catch(() => null)
+  ));
+  for (const entry of msgs) {
+    if (!entry) continue;
+    const m = { id: entry.id };
+    const msg = entry.msg;
     const headers = Object.fromEntries((msg.payload?.headers || []).map((h) => [h.name, h.value]));
     const subject = headers.Subject || "";
     const when = parseCandidateDate(`${subject} ${msg.snippet || ""}`, now);
@@ -333,7 +345,7 @@ const server = http.createServer(async (req, res) => {
       const code = url.searchParams.get("code");
       if (!code) return sendHtml(res, 400, page("Sign-in failed", "<p>Google did not return a sign-in code.</p>"));
       const tokens = await exchangeCode(code);
-      const info = await (await fetch("https://openidconnect.googleapis.com/v1/userinfo", { headers: { Authorization: `Bearer ${tokens.access_token}` } })).json();
+      const info = await (await fetch("https://openidconnect.googleapis.com/v1/userinfo", { signal: AbortSignal.timeout(10000), headers: { Authorization: `Bearer ${tokens.access_token}` } })).json();
       const email = info.email;
       if (!email) return sendHtml(res, 400, page("Sign-in failed", "<p>Google did not return an email address.</p>"));
       const existing = store.users[email] || {};
