@@ -192,6 +192,9 @@ function page(title, body) {
   input[type=email], input[type=text], input[type=password], input[type=datetime-local], input[type=date], input[type=time], textarea { width: 100%; padding: 10px; border-radius: 8px; border: 1px solid rgba(127,127,127,0.5); box-sizing: border-box; font: inherit; margin: 4px 0; }
   textarea { margin: 8px 0; }
   form.inline { display: flex; gap: 8px; } form.inline input { flex: 1; }
+  form.ifl { display: inline; }
+  .acts { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-top: 8px; }
+  .acts select { width: auto; }
   .row { display: flex; justify-content: space-between; gap: 12px; align-items: baseline; }
   .done { text-decoration: line-through; opacity: 0.6; }
 </style></head><body>${body}</body></html>`;
@@ -914,6 +917,86 @@ function removeSnooze(user, mid) {
   if (user.flow_skips) user.flow_skips = user.flow_skips.filter((s) => (s && typeof s === "object" ? s.id : s) !== mid);
 }
 
+// ---------- Contacts / leads ----------
+const STAGE_LABELS = { lead: "Lead", represented: "Represented", "on contract": "On contract", purchased: "Past client" };
+function stageLabel(stage) { return STAGE_LABELS[stage] || "Lead"; }
+function normEmail(e) { return String(e || "").trim().toLowerCase(); }
+function normPhone(p) { return String(p || "").replace(/\D/g, "").replace(/^1(?=\d{10}$)/, ""); }
+function contactsOf(user) { if (!Array.isArray(user.contacts)) user.contacts = []; return user.contacts; }
+function findContactByKey(user, email, phone) {
+  const e = normEmail(email), p = normPhone(phone);
+  return contactsOf(user).find((c) => (e && normEmail(c.email) === e) || (p && p.length >= 7 && normPhone(c.phone) === p));
+}
+function addContact(user, fields) {
+  const dupe = findContactByKey(user, fields.email, fields.phone);
+  if (dupe) return { contact: dupe, created: false };
+  const c = {
+    id: crypto.randomUUID(),
+    name: (fields.name || "").trim() || "(no name)",
+    phone: (fields.phone || "").trim(),
+    email: (fields.email || "").trim(),
+    source: (fields.source || "").trim(),
+    note: (fields.note || "").trim(),
+    stage: "lead",
+    stage_locked: false,
+    stage_why: "",
+    is_new: true,
+    contacted_at: null,
+    purchased_at: null,
+    created_at: new Date().toISOString(),
+  };
+  contactsOf(user).push(c);
+  return { contact: c, created: true };
+}
+function defaultIntro(user, c) {
+  const tpl = (user.prefs && user.prefs.intro_template) || "";
+  const first = (c.name || "").split(/\s+/)[0] || "there";
+  if (tpl) return tpl.split("{first}").join(first).split("{name}").join(c.name || "").split("{source}").join(c.source || "your inquiry").split("{property}").join(c.note || "");
+  return `Hi ${first}, this is ${user.name || "your agent"}. I got your contact info from ${c.source || "a lead alert"}${c.note ? `, and I see you were interested in ${c.note}` : ""}. I am happy to answer any questions you have right away, or set up a showing for a time and day that works for us.`;
+}
+async function sendGmailNew(store, user, to, subject, bodyText) {
+  const headers = [`To: ${to}`, `Subject: ${subject}`, "Content-Type: text/plain; charset=UTF-8"];
+  const mime = headers.join("\r\n") + "\r\n\r\n" + bodyText;
+  const raw = Buffer.from(mime, "utf8").toString("base64").replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+  const token = await accessToken(store, user);
+  const r = await fetch("https://gmail.googleapis.com/gmail/v1/users/me/messages/send", {
+    method: "POST",
+    headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+    body: JSON.stringify({ raw }),
+    signal: AbortSignal.timeout(15000),
+  });
+  if (!r.ok) throw new Error(`gmail send failed: ${r.status}`);
+  return r.json().catch(() => ({}));
+}
+function parseContactsImport(text) {
+  const out = [];
+  const t = String(text || "");
+  if (/BEGIN:VCARD/i.test(t)) {
+    for (const block of t.split(/BEGIN:VCARD/i).slice(1)) {
+      const get = (re) => { const m = block.match(re); return m ? m[1].trim() : ""; };
+      const name = get(/^FN[^:\r\n]*:(.+)$/mi);
+      const email = get(/^EMAIL[^:\r\n]*:(.+)$/mi);
+      const phone = get(/^TEL[^:\r\n]*:(.+)$/mi);
+      const note = get(/^NOTE[^:\r\n]*:(.+)$/mi);
+      if (name || email || phone) out.push({ name, email, phone, note, source: "Import" });
+    }
+    return out;
+  }
+  const lines = t.split(/\r?\n/).filter((l) => l.trim());
+  if (!lines.length) return out;
+  const splitCsv = (line) => { const cells = []; let cur = "", q = false; for (let i = 0; i < line.length; i++) { const ch = line[i]; if (q) { if (ch === '"') { if (line[i + 1] === '"') { cur += '"'; i++; } else q = false; } else cur += ch; } else if (ch === '"') q = true; else if (ch === ",") { cells.push(cur); cur = ""; } else cur += ch; } cells.push(cur); return cells.map((c) => c.trim()); };
+  const headCells = splitCsv(lines[0]).map((h) => h.toLowerCase());
+  const hasHeader = headCells.some((h) => /name|email|phone|mail/.test(h));
+  const idx = { name: 0, email: 1, phone: 2, source: 3, note: 4 };
+  if (hasHeader) headCells.forEach((h, i) => { if (/e-?mail/.test(h)) idx.email = i; else if (/phone|mobile|cell/.test(h)) idx.phone = i; else if (/name/.test(h)) idx.name = i; else if (/source/.test(h)) idx.source = i; else if (/note|propert|interest/.test(h)) idx.note = i; });
+  for (const line of lines.slice(hasHeader ? 1 : 0)) {
+    const cells = splitCsv(line);
+    const rec = { name: cells[idx.name] || "", email: cells[idx.email] || "", phone: cells[idx.phone] || "", source: cells[idx.source] || "Import", note: cells[idx.note] || "" };
+    if (rec.name || rec.email || rec.phone) out.push(rec);
+  }
+  return out;
+}
+
 async function addCalendarEvent(store, user, { title, date, time, endTime, location, description }) {
   const event = time
     ? { summary: title, start: { dateTime: `${date}T${time}:00`, timeZone: DEFAULT_TZ }, end: { dateTime: `${date}T${time}:00`, timeZone: DEFAULT_TZ } }
@@ -986,6 +1069,7 @@ const server = http.createServer(async (req, res) => {
         refresh_token: tokens.refresh_token || existing.refresh_token || "",
         expires_at: Date.now() + (tokens.expires_in - 60) * 1000,
         followups: existing.followups || [],
+        contacts: existing.contacts || [],
         candidates: existing.candidates || [],
         suggestions: existing.suggestions || {},
         flow_skips: existing.flow_skips || [],
@@ -1083,6 +1167,7 @@ const server = http.createServer(async (req, res) => {
       user.prefs.push_followups = !!body.get("push_followups");
       user.prefs.push_candidates = !!body.get("push_candidates");
       user.prefs.ai_model = body.get("ai_model") === "smart" ? "smart" : "fast";
+      user.prefs.intro_template = (body.get("intro_template") || "").trim();
       saveStore(store);
       return redirect(res, "/app/settings");
     }
@@ -1099,6 +1184,66 @@ const server = http.createServer(async (req, res) => {
       saveStore(store);
       return redirect(res, "/app/ooo");
     }
+    if (url.pathname === "/api/contacts/add" && req.method === "POST") {
+      const body = await readBody(req);
+      addContact(user, { name: body.get("name"), phone: body.get("phone"), email: body.get("email"), source: body.get("source"), note: body.get("note") });
+      saveStore(store);
+      return redirect(res, "/app/leads");
+    }
+    if (url.pathname === "/api/contacts/import" && req.method === "POST") {
+      const body = await readBody(req);
+      const recs = parseContactsImport(body.get("text") || "");
+      for (const r of recs.slice(0, 500)) addContact(user, r);
+      saveStore(store);
+      return redirect(res, "/app/leads");
+    }
+    if (url.pathname === "/api/contacts/contacted" && req.method === "POST") {
+      const body = await readBody(req);
+      const c = contactsOf(user).find((x) => x.id === body.get("id"));
+      if (c) { c.is_new = false; c.contacted_at = new Date().toISOString(); saveStore(store); }
+      return redirect(res, body.get("back") === "home" ? "/app" : "/app/leads");
+    }
+    if (url.pathname === "/api/contacts/dismiss" && req.method === "POST") {
+      const body = await readBody(req);
+      user.contacts = contactsOf(user).filter((x) => x.id !== body.get("id"));
+      saveStore(store);
+      return redirect(res, "/app/leads");
+    }
+    if (url.pathname === "/api/contacts/stage" && req.method === "POST") {
+      const body = await readBody(req);
+      const c = contactsOf(user).find((x) => x.id === body.get("id"));
+      const stage = body.get("stage") || "";
+      if (c && STAGE_LABELS[stage]) {
+        c.stage = stage;
+        c.stage_locked = true;
+        c.stage_why = "You set this stage by hand.";
+        if (stage === "purchased") { c.purchased_at = new Date().toISOString(); c.is_new = false; }
+        saveStore(store);
+      }
+      return redirect(res, "/app/leads" + (stage === "purchased" ? "?view=past" : ""));
+    }
+    if (url.pathname === "/api/contacts/delete" && req.method === "POST") {
+      const body = await readBody(req);
+      const id = body.get("id");
+      user.contacts = contactsOf(user).filter((x) => x.id !== id);
+      user.followups = user.followups.filter((f) => f.contact_id !== id);
+      saveStore(store);
+      return redirect(res, "/app/leads");
+    }
+    if (url.pathname === "/api/contacts/intro" && req.method === "POST") {
+      const body = await readBody(req);
+      const c = contactsOf(user).find((x) => x.id === body.get("id"));
+      const text = (body.get("body") || "").trim();
+      if (c && c.email && text) {
+        try {
+          await sendGmailNew(store, user, c.email, c.note ? `About ${c.note}` : "Great to connect", text);
+          c.is_new = false;
+          c.contacted_at = new Date().toISOString();
+          saveStore(store);
+        } catch {}
+      }
+      return redirect(res, "/app/leads");
+    }
     if (url.pathname === "/api/followups" && req.method === "POST") {
       const body = await readBody(req);
       const text = (body.get("text") || "").trim();
@@ -1108,7 +1253,7 @@ const server = http.createServer(async (req, res) => {
       const dm = dueRaw.match(/^(\d{4}-\d{2}-\d{2})T(\d{2}:\d{2})/);
       if (dm) { try { due = wallToInstant(DEFAULT_TZ, dm[1], dm[2]); } catch { due = null; } }
       if (text) {
-        user.followups.push({ id: crypto.randomUUID(), text, note, due, done: false, created_at: new Date().toISOString() });
+        user.followups.push({ id: crypto.randomUUID(), text, note, contact_id: (body.get("contact_id") || "").trim() || null, due, done: false, created_at: new Date().toISOString() });
         saveStore(store);
       }
       return redirect(res, "/app/leads");
@@ -1338,6 +1483,10 @@ const server = http.createServer(async (req, res) => {
       });
       const autoAdded = (user.candidates || []).filter((c) => c.status === "auto_added").slice(-5).reverse();
       const notes = [];
+      const newLeadsList = contactsOf(user).filter((c) => c.is_new && c.stage !== "purchased");
+      for (const c of newLeadsList) {
+        notes.push({ href: "/app/leads", title: `New lead: ${esc(c.name)}`, sub: `${esc(c.source || "New lead")}${c.note ? ` · ${esc(c.note)}` : ""}` });
+      }
       for (const f of dueNow) {
         notes.push({ href: "/app/leads", title: `Follow-up due: ${f.text}`, sub: `${dueLabel(f)}${f.note ? ` · ${f.note}` : ""}` });
       }
@@ -1377,7 +1526,7 @@ const server = http.createServer(async (req, res) => {
         <div class="tiles">
           <a class="tile" href="/app/emails">${badge(candidates.length)}<div class="tic">📧</div><div class="tname">Emails</div><div class="tsub">${candidates.length ? `${candidates.length} waiting on your answer` : "Invites and scheduling offers"}</div></a>
           <a class="tile" href="/app/calendar">${badge(eventsLeft.length)}<div class="tic">📅</div><div class="tname">Calendar</div><div class="tsub">${events.length === 0 ? "No events today" : eventsLeft.length ? `${eventsLeft.length} event${eventsLeft.length === 1 ? "" : "s"} left today` : "All done today"}</div></a>
-          <a class="tile" href="/app/leads">${badge(dueNow.length)}<div class="tic">🎯</div><div class="tname">Lead follow-ups</div><div class="tsub">${dueNow.length ? `${dueNow.length} due now · ${open.length} open` : `${open.length} open`}</div></a>
+          <a class="tile" href="/app/leads">${badge(newLeadsList.length + dueNow.length)}<div class="tic">🎯</div><div class="tname">Leads</div><div class="tsub">${newLeadsList.length ? `${newLeadsList.length} new lead${newLeadsList.length === 1 ? "" : "s"}` : dueNow.length ? `${dueNow.length} due now · ${open.length} open` : `${open.length} open`}</div></a>
           <a class="tile" href="/app/connections"><div class="tic">🔗</div><div class="tname">Connections</div><div class="tsub">${user.ai_key ? "Google and AI connected" : "Google connected"}</div></a>
           <a class="tile" href="/app/files"><div class="tic">📁</div><div class="tname">Files</div><div class="tsub">Your Google Drive</div></a>
           <a class="tile" href="https://agent.showingtime.com" target="_blank" rel="noopener"><div class="stlogo">Showing<span>Time</span></div><div class="tname">Schedule a showing</div><div class="tsub">Opens ShowingTime in a new tab</div></a>
@@ -1487,24 +1636,82 @@ const server = http.createServer(async (req, res) => {
       }
 
       if (url.pathname === "/app/leads") {
-        return sendHtml(res, 200, page("Lead follow-ups", `
-        ${head("Lead follow-ups")}
+        const view = url.searchParams.get("view") === "past" ? "past" : "leads";
+        const allContacts = contactsOf(user);
+        const newContacts = allContacts.filter((c) => c.is_new && c.stage !== "purchased");
+        const activeContacts = allContacts.filter((c) => c.stage !== "purchased" && !c.is_new).sort((a, b) => new Date(b.created_at) - new Date(a.created_at));
+        const pastContacts = allContacts.filter((c) => c.stage === "purchased").sort((a, b) => new Date(b.purchased_at || b.created_at) - new Date(a.purchased_at || a.created_at));
+        const contactName = (id) => { const c = allContacts.find((x) => x.id === id); return c ? c.name : ""; };
+        const stageOptions = (c) => Object.keys(STAGE_LABELS).map((s) => `<option value="${s}"${c.stage === s ? " selected" : ""}>${STAGE_LABELS[s]}</option>`).join("");
+        const contactCard = (c) => `<div class="card ccard" data-q="${esc((c.name + " " + c.phone + " " + c.email + " " + c.source + " " + c.note).toLowerCase())}">
+          <strong>${esc(c.name)}</strong> <span class="muted">${stageLabel(c.stage)}</span>${c.is_new ? ` <span class="badge">New</span>` : ""}
+          ${c.stage_why ? `<br><span class="muted">${esc(c.stage_why)}</span>` : ""}
+          ${c.source ? `<br><span class="muted">From ${esc(c.source)}</span>` : ""}
+          ${c.note ? `<br>${esc(c.note)}` : ""}
+          ${c.phone || c.email ? `<br>${c.phone ? `<a href="tel:${esc(c.phone)}">${esc(c.phone)}</a>` : ""}${c.phone && c.email ? " · " : ""}${c.email ? `<a href="mailto:${esc(c.email)}">${esc(c.email)}</a>` : ""}` : ""}
+          ${c.stage === "purchased" && c.purchased_at ? `<br><span class="muted">Purchased ${esc(new Date(c.purchased_at).toLocaleDateString("en-US", { timeZone: DEFAULT_TZ }))}</span>` : ""}
+          <div class="acts">
+            ${c.phone ? `<a class="btn" href="sms:${esc(c.phone)}">Text</a>` : ""}
+            ${c.is_new ? `<form class="ifl" method="post" action="/api/contacts/contacted"><input type="hidden" name="id" value="${c.id}"><button class="btn" type="submit">Mark contacted</button></form>` : ""}
+            ${c.is_new ? `<form class="ifl" method="post" action="/api/contacts/dismiss"><input type="hidden" name="id" value="${c.id}"><button class="btn" type="submit">Dismiss</button></form>` : ""}
+          </div>
+          ${c.is_new && c.email ? `<details><summary>Send the intro email</summary><form method="post" action="/api/contacts/intro"><input type="hidden" name="id" value="${c.id}"><textarea name="body" rows="6">${esc(defaultIntro(user, c))}</textarea><button class="btn primary" type="submit">Send intro email</button></form></details>` : ""}
+          ${c.is_new && !c.email ? `<p class="muted">No email on file, so no intro email. Call or text them, then tap Mark contacted.</p>` : ""}
+          <div class="acts">
+            <form class="ifl" method="post" action="/api/contacts/stage"><input type="hidden" name="id" value="${c.id}"><select name="stage">${stageOptions(c)}</select> <button class="btn" type="submit">Set stage</button></form>
+            <form class="ifl" method="post" action="/api/contacts/delete" onsubmit="return confirm('Delete this person and their follow-ups for good?')"><input type="hidden" name="id" value="${c.id}"><button class="btn" type="submit">Delete</button></form>
+          </div>
+        </div>`;
+        return sendHtml(res, 200, page("Leads", `
+        ${head("Leads")}
+        <p>${view === "past" ? `<a href="/app/leads">Leads</a> · <strong>Past clients</strong>` : `<strong>Leads</strong> · <a href="/app/leads?view=past">Past clients</a>`}</p>
+        <input type="search" id="lead-search" placeholder="Search by name, phone, email, source, or note">
+        ${view === "past" ? `
+        <h2>Past clients (${pastContacts.length})</h2>
+        ${pastContacts.length ? pastContacts.map(contactCard).join("") : `<p class="muted">Nobody here yet. When a lead buys, set their stage to Past client and they move here.</p>`}
+        ` : `
+        ${newContacts.length ? `<h2>New leads (${newContacts.length})</h2>${newContacts.map(contactCard).join("")}` : ""}
+        <h2>Add a lead</h2>
+        <form method="post" action="/api/contacts/add">
+          <input type="text" name="name" placeholder="Name" required>
+          <input type="tel" name="phone" placeholder="Phone (optional)">
+          <input type="email" name="email" placeholder="Email (optional)">
+          <input type="text" name="source" placeholder="Where they came from, e.g. Zillow (optional)">
+          <input type="text" name="note" placeholder="What they asked about, e.g. 123 Main St (optional)">
+          <button class="btn primary" type="submit">Add lead</button>
+        </form>
+        <details><summary>Import contacts from a file (CSV or vCard)</summary>
+          <p class="muted">Pick an export file and its contents fill the box, or paste the contents in. This is also how a FollowUpBoss export comes in. Duplicates by email or phone are skipped.</p>
+          <form method="post" action="/api/contacts/import">
+            <input type="file" id="imp-file" accept=".csv,.vcf,.txt">
+            <textarea name="text" id="imp-text" rows="6" placeholder="File contents appear here"></textarea>
+            <button class="btn primary" type="submit">Import</button>
+          </form>
+        </details>
+        <h2>All leads (${newContacts.length + activeContacts.length})</h2>
+        ${activeContacts.length ? activeContacts.map(contactCard).join("") : (newContacts.length ? "" : `<p class="muted">No leads yet. Add one above, import a list, or wait for a lead alert email to land.</p>`)}
+        `}
         <h2>Follow-ups (${open.length} open)</h2>
         <form method="post" action="/api/followups">
           <input type="text" name="text" id="fu-text" placeholder="Follow up with, e.g. Call the TC about Friday's closing" required>
           <button class="btn" type="button" data-mic="fu-text">🎤 Speak</button>
           <span class="muted">When (optional)</span>
           <input type="datetime-local" name="due">
+          <select name="contact_id"><option value="">For a person (optional)</option>${allContacts.filter((c) => c.stage !== "purchased").map((c) => `<option value="${c.id}">${esc(c.name)}</option>`).join("")}</select>
           <input type="text" name="note" placeholder="Brief note (optional)">
           <button class="btn primary" type="submit">Add follow-up</button>
         </form>
         ${openSorted.map((f) => {
           const overdue = f.due && new Date(f.due).getTime() <= nowMs;
-          return `<div class="card"><form method="post" action="/api/followups/toggle"><input type="hidden" name="id" value="${f.id}"><label><input type="checkbox" onchange="this.form.submit()"> ${esc(f.text)}</label></form>${f.due ? `<span class="muted">${overdue ? "<strong>Due now:</strong> " : "Due "}${esc(dueLabel(f))}</span>` : ""}${f.note ? `<br><span class="muted">${esc(f.note)}</span>` : ""}</div>`;
+          return `<div class="card"><form method="post" action="/api/followups/toggle"><input type="hidden" name="id" value="${f.id}"><label><input type="checkbox" onchange="this.form.submit()"> ${esc(f.text)}</label></form>${f.contact_id && contactName(f.contact_id) ? `<span class="muted">For ${esc(contactName(f.contact_id))}</span><br>` : ""}${f.due ? `<span class="muted">${overdue ? "<strong>Due now:</strong> " : "Due "}${esc(dueLabel(f))}</span>` : ""}${f.note ? `<br><span class="muted">${esc(f.note)}</span>` : ""}</div>`;
         }).join("")}
         ${done.map((f) => `<form method="post" action="/api/followups/toggle"><input type="hidden" name="id" value="${f.id}"><label class="done"><input type="checkbox" checked onchange="this.form.submit()"> ${esc(f.text)}</label></form>`).join("")}
         <script>
-        document.querySelectorAll("[data-mic]").forEach(function (btn) { var SR = window.SpeechRecognition || window.webkitSpeechRecognition; if (!SR) { btn.style.display = "none"; return; } btn.addEventListener("click", function () { var ta = document.getElementById(btn.getAttribute("data-mic")); if (!ta) return; var rec = new SR(); rec.lang = "en-US"; rec.interimResults = false; btn.textContent = "Listening, tap to stop"; rec.onresult = function (ev) { var t = ""; for (var i = 0; i < ev.results.length; i++) { t += ev.results[i][0].transcript; } ta.value = (ta.value ? ta.value.replace(/\s+$/, "") + " " : "") + t; ta.focus(); }; var doneFn = function () { btn.textContent = "🎤 Speak"; }; rec.onend = doneFn; rec.onerror = doneFn; try { rec.start(); } catch (e) {} }); });
+        document.querySelectorAll("[data-mic]").forEach(function (btn) { var SR = window.SpeechRecognition || window.webkitSpeechRecognition; if (!SR) { btn.style.display = "none"; return; } btn.addEventListener("click", function () { var ta = document.getElementById(btn.getAttribute("data-mic")); if (!ta) return; var rec = new SR(); rec.lang = "en-US"; rec.interimResults = false; btn.textContent = "Listening, tap to stop"; rec.onresult = function (ev) { var t = ""; for (var i = 0; i < ev.results.length; i++) { t += ev.results[i][0].transcript; } ta.value = (ta.value ? ta.value.replace(/\\s+$/, "") + " " : "") + t; ta.focus(); }; var doneFn = function () { btn.textContent = "🎤 Speak"; }; rec.onend = doneFn; rec.onerror = doneFn; try { rec.start(); } catch (e) {} }); });
+        var si = document.getElementById("lead-search");
+        if (si) { si.addEventListener("input", function () { var q = si.value.toLowerCase(); document.querySelectorAll(".ccard").forEach(function (el) { el.style.display = !q || (el.getAttribute("data-q") || "").indexOf(q) >= 0 ? "" : "none"; }); }); }
+        var fi = document.getElementById("imp-file");
+        if (fi) { fi.addEventListener("change", function () { var f = fi.files && fi.files[0]; if (!f) return; var r = new FileReader(); r.onload = function () { document.getElementById("imp-text").value = String(r.result || ""); }; r.readAsText(f); }); }
         </script>
       `));
       }
@@ -1567,6 +1774,11 @@ const server = http.createServer(async (req, res) => {
           <label><input type="radio" name="ai_model" value="fast"${prefs.ai_model !== "smart" ? " checked" : ""}> Fast drafts, cheapest, a fraction of a cent each</label><br>
           <label><input type="radio" name="ai_model" value="smart"${prefs.ai_model === "smart" ? " checked" : ""}> Smarter drafts, still under a cent each</label>
           <br><span class="muted">Uses your own AI key from Connections.</span>
+          </div>
+          <h2>New lead intro email</h2>
+          <div class="card">
+          <span class="muted">Used when you send an intro from the Leads page. Write {first} for their first name, {name} for their full name, {source} for where they came from, and {property} for what they asked about. Leave it blank to use the built in wording.</span>
+          <textarea name="intro_template" rows="5" placeholder="Hi {first}, this is...">${esc(prefs.intro_template || "")}</textarea>
           </div>
           <button class="btn primary" type="submit">Save settings</button>
         </form>
