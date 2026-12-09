@@ -79,6 +79,11 @@ function page(title, body) {
   .card { border: 1px solid rgba(127,127,127,0.35); border-radius: 12px; padding: 14px 16px; margin: 10px 0; }
   .btn { display: inline-block; padding: 12px 18px; border-radius: 10px; border: 1px solid rgba(127,127,127,0.4); text-decoration: none; font-weight: 600; }
   .btn.primary { background: #1a73e8; color: #fff; border-color: #1a73e8; }
+  .auth { max-width: 420px; margin: 5vh auto 0; text-align: center; }
+  .gbtn { display: flex; align-items: center; justify-content: center; gap: 12px; width: 100%; padding: 13px 18px; margin-top: 18px; border-radius: 10px; border: 1px solid #dadce0; background: #fff; color: #1f1f1f; font-weight: 600; font-size: 1rem; text-decoration: none; box-sizing: border-box; }
+  .gbtn svg { width: 20px; height: 20px; flex: none; }
+  .or { display: flex; align-items: center; gap: 12px; margin: 20px 0 4px; opacity: 0.7; font-size: 0.8rem; }
+  .or::before, .or::after { content: ""; flex: 1; border-top: 1px solid rgba(127,127,127,0.4); }
   .muted { opacity: 0.75; font-size: 0.9rem; }
   ul { padding-left: 1.1em; } li { margin: 0.35em 0; }
   input[type=email], input[type=text] { width: 100%; padding: 10px; border-radius: 8px; border: 1px solid rgba(127,127,127,0.5); box-sizing: border-box; }
@@ -196,12 +201,14 @@ const server = http.createServer(async (req, res) => {
       if (session && store.users[session.email]) return redirect(res, "/app");
       const configured = Boolean(CLIENT_ID && CLIENT_SECRET);
       return sendHtml(res, 200, page("Agent Assistant", `
+        <div class="auth">
         <p class="eyebrow">Agent Assistant</p>
         <h1>Link your Gmail</h1>
         <p>Start here. Sign in with Google to connect your calendar, your email checks, and your client monitoring. Google shows your accounts and asks which one to use. The app never sees your password.</p>
         ${configured
-          ? `<p><a class="btn primary" href="/auth/google">Continue with Google</a></p>`
+          ? `<a class="gbtn" href="/auth/google"><svg viewBox="0 0 48 48" aria-hidden="true"><path fill="#FFC107" d="M43.6 20.1H42V20H24v8h11.3C33.7 32.7 29.2 36 24 36c-6.6 0-12-5.4-12-12s5.4-12 12-12c3.1 0 5.9 1.2 8 3l5.7-5.7C34.3 6.1 29.3 4 24 4 13 4 4 13 4 24s9 20 20 20 20-9 20-20c0-1.3-.1-2.6-.4-3.9z"/><path fill="#FF3D00" d="M6.3 14.7l6.6 4.8C14.7 15.1 19 12 24 12c3.1 0 5.9 1.2 8 3l5.7-5.7C34.3 6.1 29.3 4 24 4 16.3 4 9.7 8.3 6.3 14.7z"/><path fill="#4CAF50" d="M24 44c5.2 0 9.9-2 13.4-5.2l-6.2-5.2C29.2 35.1 26.7 36 24 36c-5.2 0-9.6-3.3-11.3-8l-6.5 5C9.5 39.6 16.2 44 24 44z"/><path fill="#1976D2" d="M43.6 20.1H42V20H24v8h11.3c-.8 2.2-2.2 4.2-4.1 5.6l6.2 5.2C36.9 39.2 44 34 44 24c0-1.3-.1-2.6-.4-3.9z"/></svg>Continue with Google</a><div class="or">OR</div><p class="muted">New here or already signed up, the same button does both. There is no separate log in.</p>`
           : `<div class="card"><strong>Almost ready.</strong><p class="muted">Google sign-in is not switched on yet. The app owner still needs to add the Google client ID and secret (see the setup steps in README.md).</p></div>`}
+        </div>
         <div class="card"><strong>Calendar and reminders</strong><br><span class="muted">Showings, closings, and deadlines in one Today view.</span></div>
         <div class="card"><strong>Email checks</strong><br><span class="muted">TC requests, closing confirmations, and lead alerts that need you.</span></div>
         <div class="card"><strong>Client monitoring</strong><br><span class="muted">Who is due a check-in and who is still waiting on a reply.</span></div>
@@ -255,7 +262,7 @@ const server = http.createServer(async (req, res) => {
     // everything below needs a signed-in user
     const session = readSession(req);
     const user = session ? store.users[session.email] : null;
-    if (!user) return redirect(res, "/");
+    if (!user) return redirect(res, ");
 
     if (url.pathname === "/api/followups" && req.method === "POST") {
       const body = await readBody(req);
