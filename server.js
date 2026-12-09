@@ -109,6 +109,7 @@ function page(title, body) {
   .note .ntitle { font-weight: 600; }
   .tile.wide { grid-column: span 2; text-align: center; }
   .mailbody { white-space: pre-wrap; word-break: break-word; margin-top: 10px; font-size: 0.95rem; }
+  details { margin-top: 8px; } details summary { cursor: pointer; }
   .stlogo { font-family: "Sora", system-ui, sans-serif; font-weight: 800; font-size: 1.65rem; letter-spacing: -0.5px; color: #0b5cad; }
   .stlogo span { color: #57b6e5; }
   .back { text-decoration: none; font-size: 0.95rem; }
@@ -217,7 +218,7 @@ async function getFullMessage(store, user, id) {
     from: headers["from"] || "",
     subject: headers["subject"] || "(no subject)",
     messageId: headers["message-id"] || "",
-    body: extractTextBody(msg).slice(0, 6000),
+    body: extractTextBody(msg).replace(/[ \t]+\n/g, "\n").replace(/\n{3,}/g, "\n\n").trim().slice(0, 6000),
   };
 }
 
@@ -436,6 +437,20 @@ async function runPushCheck(store) {
   }
   saveStore(store);
   return "ok";
+}
+
+async function aiSummarize(user, msg) {
+  const system = "You summarize email for a busy real estate agent. Reply with 2 to 3 short plain sentences covering what the email says and why it matters. Then, only if the email asks the agent for something or sets a deadline, add one final line starting with 'Needs:' naming what is needed and by when. No greeting, no sign-off, no formatting marks.";
+  const content = `From: ${msg.from}\nSubject: ${msg.subject}\n\n${msg.body}`;
+  const r = await fetch("https://api.anthropic.com/v1/messages", {
+    method: "POST",
+    headers: { "x-api-key": user.ai_key, "anthropic-version": "2023-06-01", "Content-Type": "application/json" },
+    signal: AbortSignal.timeout(30000),
+    body: JSON.stringify({ model: user.prefs && user.prefs.ai_model === "smart" ? "claude-sonnet-4-5" : AI_MODEL, max_tokens: 300, system, messages: [{ role: "user", content }] }),
+  });
+  if (!r.ok) throw new Error(`ai ${r.status}`);
+  const data = await r.json();
+  return (data.content || []).map((b) => b.text || "").join("").trim();
 }
 
 async function sendGmailReply(store, user, msg, bodyText) {  const toEmail = (msg.from.match(/<([^>]+)>/) || [])[1] || msg.from.trim();
@@ -867,6 +882,7 @@ const server = http.createServer(async (req, res) => {
         notified_followups: existing.notified_followups || {},
         notified_candidates: existing.notified_candidates || {},
         prefs: existing.prefs || {},
+        summaries: existing.summaries || {},
         ooo: existing.ooo || null,
         ooo_replied: existing.ooo_replied || {},
         ai_key: existing.ai_key || "",
@@ -1355,6 +1371,22 @@ const server = http.createServer(async (req, res) => {
           const cur = queue[0];
           let full = null;
           try { full = await getFullMessage(store, user, cur.id); } catch {}
+          let sumText = (user.summaries || {})[cur.id] || "";
+          if (!sumText && user.ai_key && full && full.body && full.body.length > 600) {
+            try {
+              sumText = await aiSummarize(user, full);
+              user.summaries = user.summaries || {};
+              user.summaries[cur.id] = sumText;
+              const skeys = Object.keys(user.summaries);
+              if (skeys.length > 100) for (const k of skeys.slice(0, skeys.length - 100)) delete user.summaries[k];
+              saveStore(store);
+            } catch {}
+          }
+          const bodyHtml = !full
+            ? `<div class="mailbody">(could not load the email body)</div>`
+            : sumText
+              ? `<div class="mailbody"><strong>Summary:</strong> ${esc(sumText)}</div><details><summary>Read the full email</summary><div class="mailbody">${esc(full.body)}</div></details>`
+              : `<div class="mailbody">${esc(full.body)}</div>`;
           const s = (user.suggestions || {})[cur.id];
           const suggestUi = user.ai_key
             ? `<form class="inline" method="post" action="/api/ai/suggest"><input type="hidden" name="mid" value="${esc(cur.id)}"><input type="hidden" name="back" value="flow"><button class="btn" type="submit">Suggest a reply</button></form>`
@@ -1365,7 +1397,7 @@ const server = http.createServer(async (req, res) => {
           inner = `
         <p class="muted">${queue.length} to go in this pass · ${unread.length} unread total</p>
         <div class="card"><strong>${esc(cur.subject)}</strong><br><span class="muted">${esc(senderName(cur.from))}${fmtMailDate(cur.date) ? ` · ${esc(fmtMailDate(cur.date))}` : ""}</span>
-        <div class="mailbody">${esc(full ? full.body : "(could not load the email body)")}</div></div>
+        ${bodyHtml}</div>
         ${suggestUi}
         ${card}
         <form class="inline" method="post" action="/api/flow/done"><input type="hidden" name="mid" value="${esc(cur.id)}"><button class="btn primary" type="submit">Done, next email</button></form>
