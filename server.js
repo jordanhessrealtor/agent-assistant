@@ -403,6 +403,8 @@ function extractTextBody(msg) {
   // ShowingTime's plain text still carries HTML fragments around names and
   // values; strip tags and decode entities so parsers see clean text.
   return raw
+    .replace(/<style[\s\S]*?<\/style>/gi, " ")
+    .replace(/<script[\s\S]*?<\/script>/gi, " ")
     .replace(/<[^>]+>/g, " ")
     .replace(/&nbsp;/gi, " ")
     .replace(/&amp;/gi, "&")
@@ -464,13 +466,19 @@ async function autoAddShowing(store, user, parsed) {
   const [y, mo, d] = parsed.date.split("-").map(Number);
   const dayEvents = await eventsOnDay(store, user, { year: y, month: mo - 1, day: d }).catch(() => []);
   const streetKey = parsed.address.split(",")[0].toLowerCase().trim();
-  const startMs = new Date(`${parsed.date}T${parsed.startTime}:00`).getTime();
-  const endMs = new Date(`${parsed.date}T${parsed.endTime}:00`).getTime();
+  const [sh, sm] = parsed.startTime.split(":").map(Number);
+  const [eh, em] = parsed.endTime.split(":").map(Number);
+  const startMins = sh * 60 + sm;
+  const endMins = eh * 60 + em;
+  const wallMins = (iso) => {
+    const parts = new Date(iso).toLocaleTimeString("en-US", { hour12: false, hour: "2-digit", minute: "2-digit", timeZone: DEFAULT_TZ }).split(":").map(Number);
+    return parts[0] * 60 + parts[1];
+  };
   const overlaps = (ev) => {
-    const s = ev.start?.dateTime ? new Date(ev.start.dateTime).getTime() : null;
-    const e = ev.end?.dateTime ? new Date(ev.end.dateTime).getTime() : null;
-    if (s === null) return true;
-    return s < endMs && (e === null || e > startMs);
+    if (!ev.start?.dateTime) return true;
+    const s = wallMins(ev.start.dateTime);
+    const e = ev.end?.dateTime ? wallMins(ev.end.dateTime) : s + 60;
+    return s < endMins && e > startMins;
   };
   const mentions = (ev) => `${ev.summary || ""} ${ev.location || ""}`.toLowerCase().includes(streetKey);
   const mine = dayEvents.filter((ev) => mentions(ev) && overlaps(ev));
@@ -875,6 +883,7 @@ const server = http.createServer(async (req, res) => {
           <a class="tile" href="/app/calendar">${badge(events.length)}<div class="tic">📅</div><div class="tname">Calendar</div><div class="tsub">${events.length} event${events.length === 1 ? "" : "s"} today</div></a>
           <a class="tile" href="/app/leads">${badge(open.length)}<div class="tic">🎯</div><div class="tname">Lead follow-ups</div><div class="tsub">${open.length} open</div></a>
           <a class="tile" href="/app/connections"><div class="tic">🔗</div><div class="tname">Connections</div><div class="tsub">${user.ai_key ? "Google and AI connected" : "Google connected"}</div></a>
+          <a class="tile wide" href="sms:"><div class="tic">💬</div><div class="tname">Text messages</div><div class="tsub">Opens your messaging app</div></a>
           <a class="tile wide" href="https://agent.showingtime.com" target="_blank" rel="noopener"><div class="stlogo">Showing<span>Time</span></div><div class="tname">Schedule a showing</div><div class="tsub">Opens ShowingTime in a new tab</div></a>
         </div>
       `));
@@ -909,10 +918,10 @@ const server = http.createServer(async (req, res) => {
         return sendHtml(res, 200, page("Calendar", `
         ${head("Calendar")}
         ${errCard}
-        ${autoAdded.length ? `<h2>Added for you</h2>
-        ${autoAdded.map((c) => `<div class="card"><strong>${esc(plain(c.title))}</strong><br><span class="muted">${esc(c.label)} · ${esc(c.note || "Added to your calendar.")}</span></div>`).join("")}` : ""}
         <h2>Calendar today</h2>
         ${events.length ? `<ul>${events.map((ev) => `<li><strong>${esc(fmtTime(ev))}</strong> ${esc(ev.summary || "(no title)")}${ev.location ? ` <span class="muted">${esc(ev.location)}</span>` : ""}</li>`).join("")}</ul>` : `<p class="muted">Nothing on the calendar today.</p>`}
+        ${autoAdded.length ? `<h2>Added for you</h2>
+        ${autoAdded.map((c) => `<div class="card"><strong>${esc(plain(c.title))}</strong><br><span class="muted">${esc(c.label)} · ${esc(c.note || "Added to your calendar.")}</span></div>`).join("")}` : ""}
       `));
       }
 
