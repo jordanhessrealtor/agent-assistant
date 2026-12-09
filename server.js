@@ -66,6 +66,9 @@ const clearSessionCookie = "session=; HttpOnly; Path=/; SameSite=Lax; Max-Age=0"
 function esc(s) {
   return String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 }
+function plain(s) {
+  return String(s ?? "").replace(/<[^>]+>/g, "").replace(/&nbsp;/gi, " ").replace(/\s+/g, " ").trim();
+}
 function page(title, body) {
   return `<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
@@ -298,7 +301,16 @@ function extractTextBody(msg) {
   };
   walk(msg.payload);
   if (!parts.length && msg.payload?.body?.data) parts.push(msg.payload.body.data);
-  return parts.map((d) => Buffer.from(d.replace(/-/g, "+").replace(/_/g, "/"), "base64").toString("utf8")).join("\n");
+  const raw = parts.map((d) => Buffer.from(d.replace(/-/g, "+").replace(/_/g, "/"), "base64").toString("utf8")).join("\n");
+  // ShowingTime's plain text still carries HTML fragments around names and
+  // values; strip tags and decode entities so parsers see clean text.
+  return raw
+    .replace(/<[^>]+>/g, " ")
+    .replace(/&nbsp;/gi, " ")
+    .replace(/&amp;/gi, "&")
+    .replace(/&#39;|&apos;/gi, "'")
+    .replace(/&quot;/gi, '"')
+    .replace(/[ \t]+/g, " ");
 }
 function parseTime12(text) {
   const m = String(text).match(/(\d{1,2}):(\d{2})\s*([AP]M)/i);
@@ -322,7 +334,7 @@ function parseShowingTime(subject, text, fromHeader) {
   const dateObj = new Date(`${whenM[1]} 12:00:00`);
   if (isNaN(dateObj)) return null;
   const date = `${dateObj.getFullYear()}-${String(dateObj.getMonth() + 1).padStart(2, "0")}-${String(dateObj.getDate()).padStart(2, "0")}`;
-  const grab = (re) => { const g = text.match(re); return g ? g[1].replace(/\s+/g, " ").trim() : ""; };
+  const grab = (re) => { const g = text.match(re); return g ? g[1].replace(/<[^>]+>/g, "").replace(/\s+/g, " ").trim() : ""; };
   const buyer = grab(/Your Buyer:\s*\**\s*([^\n|*]+)/);
   const agent = grab(/Presented by:\s*\**\s*([^\n|*]+)/);
   const brokerage = (fromHeader.match(/on behalf of (.+?)\s*</i) || [])[1] || "";
@@ -651,11 +663,11 @@ const server = http.createServer(async (req, res) => {
         ${dataError ? `<div class="card"><strong>Could not load Google data.</strong><br><span class="muted">${esc(dataError)}</span><br><span class="muted">If this keeps happening, disconnect and sign in again so Google renews access.</span></div>` : ""}
         ${candidates.length ? `<h2>Needs your answer</h2>
         <p class="muted">Found in your email and not on your calendar. These stay here until you answer each one.</p>
-        ${candidates.map((c) => `<div class="card"><strong>${esc(c.title)}</strong><br><span class="muted">${esc(c.label)} · from ${esc(c.from)}</span><br>
+        ${candidates.map((c) => `<div class="card"><strong>${esc(plain(c.title))}</strong><br><span class="muted">${esc(c.label)} · from ${esc(c.from)}</span><br>
           <form class="inline" method="post" action="/api/calendar/add"><input type="hidden" name="cid" value="${esc(c.id)}"><input type="hidden" name="title" value="${esc(c.title)}"><input type="hidden" name="date" value="${esc(c.date)}"><input type="hidden" name="time" value="${esc(c.time)}"><button class="btn primary" type="submit">Add to calendar</button></form>
           <form class="inline" method="post" action="/api/calendar/dismiss"><input type="hidden" name="cid" value="${esc(c.id)}"><button class="btn" type="submit">No</button></form></div>`).join("")}` : ""}
         ${autoAdded.length ? `<h2>Added for you</h2>
-        ${autoAdded.map((c) => `<div class="card"><strong>${esc(c.title)}</strong><br><span class="muted">${esc(c.label)} · ${esc(c.note || "Added to your calendar.")}</span></div>`).join("")}` : ""}
+        ${autoAdded.map((c) => `<div class="card"><strong>${esc(plain(c.title))}</strong><br><span class="muted">${esc(c.label)} · ${esc(c.note || "Added to your calendar.")}</span></div>`).join("")}` : ""}
         <h2>Calendar today</h2>
         ${events.length ? `<ul>${events.map((ev) => `<li><strong>${esc(fmtTime(ev))}</strong> ${esc(ev.summary || "(no title)")}${ev.location ? ` <span class="muted">${esc(ev.location)}</span>` : ""}</li>`).join("")}</ul>` : `<p class="muted">Nothing on the calendar today.</p>`}
         <h2>Email checks</h2>
