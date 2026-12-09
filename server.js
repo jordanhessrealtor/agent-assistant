@@ -392,11 +392,16 @@ async function emailEventCandidates(store, user) {
   user.candidates = user.candidates || [];
   const known = new Set(user.candidates.map((c) => c.id));
   const list = await googleGet(store, user, "https://gmail.googleapis.com/gmail/v1/users/me/messages?maxResults=50&q=" + encodeURIComponent("newer_than:7d"));
+  const stList = await googleGet(store, user, "https://gmail.googleapis.com/gmail/v1/users/me/messages?maxResults=25&q=" + encodeURIComponent('from:showingtime.com "YOUR SHOWING CONFIRMED" newer_than:7d')).catch(() => ({ messages: [] }));
   const now = new Date();
   const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
   const horizon = new Date(today); horizon.setDate(horizon.getDate() + 30);
   let changed = false;
-  const fresh = (list.messages || []).filter((m) => !known.has(m.id));
+  const freshById = new Map();
+  for (const m of [...(list.messages || []), ...(stList.messages || [])]) {
+    if (!known.has(m.id)) freshById.set(m.id, m);
+  }
+  const fresh = [...freshById.values()];
   const msgs = await Promise.all(fresh.map((m) =>
     googleGet(store, user, `https://gmail.googleapis.com/gmail/v1/users/me/messages/${m.id}?format=metadata&metadataHeaders=From&metadataHeaders=Subject`)
       .then((msg) => ({ id: m.id, msg }))
