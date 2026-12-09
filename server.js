@@ -105,7 +105,8 @@ function page(title, body) {
   .note .ntitle { font-weight: 600; }
   .back { text-decoration: none; font-size: 0.95rem; }
   ul { padding-left: 1.1em; } li { margin: 0.35em 0; }
-  input[type=email], input[type=text] { width: 100%; padding: 10px; border-radius: 8px; border: 1px solid rgba(127,127,127,0.5); box-sizing: border-box; }
+  input[type=email], input[type=text], input[type=password], textarea { width: 100%; padding: 10px; border-radius: 8px; border: 1px solid rgba(127,127,127,0.5); box-sizing: border-box; font: inherit; }
+  textarea { margin: 8px 0; }
   form.inline { display: flex; gap: 8px; } form.inline input { flex: 1; }
   .row { display: flex; justify-content: space-between; gap: 12px; align-items: baseline; }
   .done { text-decoration: line-through; opacity: 0.6; }
@@ -183,6 +184,73 @@ async function googleGet(store, user, url) {
   const r = await fetch(url, { headers: { Authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(8000) });
   if (!r.ok) throw new Error(`google api ${r.status}: ${await r.text()}`);
   return r.json();
+}
+async function googlePost(store, user, url, payload) {
+  const token = await accessToken(store, user);
+  const r = await fetch(url, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+    signal: AbortSignal.timeout(15000),
+    body: JSON.stringify(payload),
+  });
+  if (!r.ok) throw new Error(`google api ${r.status}: ${await r.text()}`);
+  return r.json();
+}
+
+// ---------- AI suggested replies (bring your own key) ----------
+const AI_MODEL = process.env.AI_MODEL || "claude-haiku-4-5";
+
+async function getFullMessage(store, user, id) {
+  const msg = await googleGet(store, user, `https://gmail.googleapis.com/gmail/v1/users/me/messages/${id}?format=full`);
+  const headers = Object.fromEntries((msg.payload?.headers || []).map((h) => [h.name.toLowerCase(), h.value]));
+  return {
+    id: msg.id,
+    threadId: msg.threadId,
+    from: headers["from"] || "",
+    subject: headers["subject"] || "(no subject)",
+    messageId: headers["message-id"] || "",
+    body: extractTextBody(msg).slice(0, 6000),
+  };
+}
+
+async function aiSuggestReply(user, msg) {
+  const system = [
+    "You help a real estate agent answer email. Read the email and produce two things:",
+    "1. action: one short plain sentence naming what the sender wants and the suggested next move.",
+    "2. draft: a ready to send reply in the agent's voice. Short, warm, professional, first person. No placeholders. Do not invent facts, dates, prices, documents, or attachments the email does not support. If something is unknown, the draft should say the agent will check and follow up. Sign off with the agent's first name.",
+    'Reply with only a JSON object: {"action": "...", "draft": "..."}',
+  ].join("\n");
+  const content = `The agent is ${user.name || "the agent"}, a real estate agent.\n\nEmail to answer:\nFrom: ${msg.from}\nSubject: ${msg.subject}\n\n${msg.body}`;
+  const r = await fetch("https://api.anthropic.com/v1/messages", {
+    method: "POST",
+    headers: { "x-api-key": user.ai_key, "anthropic-version": "2023-06-01", "Content-Type": "application/json" },
+    signal: AbortSignal.timeout(30000),
+    body: JSON.stringify({ model: AI_MODEL, max_tokens: 700, system, messages: [{ role: "user", content }] }),
+  });
+  if (!r.ok) throw new Error(`ai ${r.status}: ${(await r.text()).slice(0, 200)}`);
+  const data = await r.json();
+  const text = (data.content || []).map((b) => b.text || "").join("").trim();
+  try {
+    const parsed = JSON.parse(text.slice(text.indexOf("{"), text.lastIndexOf("}") + 1));
+    return { action: String(parsed.action || ""), draft: String(parsed.draft || "") };
+  } catch {
+    return { action: "", draft: text };
+  }
+}
+
+async function sendGmailReply(store, user, msg, bodyText) {
+  const toEmail = (msg.from.match(/<([^>]+)>/) || [])[1] || msg.from.trim();
+  const subject = /^re:/i.test(msg.subject) ? msg.subject : `Re: ${msg.subject}`;
+  const headers = [
+    `To: ${toEmail}`,
+    `Subject: ${subject}`,
+    msg.messageId ? `In-Reply-To: ${msg.messageId}` : "",
+    msg.messageId ? `References: ${msg.messageId}` : "",
+    "Content-Type: text/plain; charset=UTF-8",
+  ].filter(Boolean);
+  const mime = headers.join("\r\n") + "\r\n\r\n" + bodyText;
+  const raw = Buffer.from(mime, "utf8").toString("base64").replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+  return googlePost(store, user, "https://gmail.googleapis.com/gmail/v1/users/me/messages/send", { raw, threadId: msg.threadId });
 }
 
 // ---------- app data ----------
@@ -574,6 +642,9 @@ const server = http.createServer(async (req, res) => {
         expires_at: Date.now() + (tokens.expires_in - 60) * 1000,
         followups: existing.followups || [],
         candidates: existing.candidates || [],
+        suggestions: existing.suggestions || {},
+        ai_key: existing.ai_key || "",
+        ai_key_hint: existing.ai_key_hint || "",
         linked_at: existing.linked_at || new Date().toISOString(),
       };
       saveStore(store);
@@ -647,6 +718,57 @@ const server = http.createServer(async (req, res) => {
       if (item) { item.done = !item.done; saveStore(store); }
       return redirect(res, "/app/leads");
     }
+    if (url.pathname === "/api/ai/key" && req.method === "POST") {
+      const body = await readBody(req);
+      if (body.get("remove")) {
+        user.ai_key = "";
+        user.ai_key_hint = "";
+      } else {
+        const key = (body.get("key") || "").trim();
+        if (key) { user.ai_key = key; user.ai_key_hint = key.slice(-4); }
+      }
+      saveStore(store);
+      return redirect(res, "/app/connections");
+    }
+    if (url.pathname === "/api/ai/suggest" && req.method === "POST") {
+      const body = await readBody(req);
+      const mid = (body.get("mid") || "").trim();
+      if (!user.ai_key) return redirect(res, "/app/connections");
+      if (!user.suggestions) user.suggestions = {};
+      if (mid) {
+        try {
+          const msg = await getFullMessage(store, user, mid);
+          const s = await aiSuggestReply(user, msg);
+          user.suggestions[mid] = { action: s.action, draft: s.draft, at: new Date().toISOString() };
+        } catch (e) {
+          user.suggestions[mid] = { error: "The AI service did not answer. Check your key on the Connections page and try again.", at: new Date().toISOString() };
+        }
+        saveStore(store);
+      }
+      return redirect(res, `/app/emails#mail-${mid}`);
+    }
+    if (url.pathname === "/api/ai/send" && req.method === "POST") {
+      const body = await readBody(req);
+      const mid = (body.get("mid") || "").trim();
+      const text = (body.get("body") || "").trim();
+      if (mid && text) {
+        try {
+          const msg = await getFullMessage(store, user, mid);
+          await sendGmailReply(store, user, msg, text);
+          if (user.suggestions) delete user.suggestions[mid];
+          saveStore(store);
+        } catch {
+          // Leave the suggestion in place so the user can retry.
+        }
+      }
+      return redirect(res, "/app/emails");
+    }
+    if (url.pathname === "/api/ai/dismiss" && req.method === "POST") {
+      const body = await readBody(req);
+      const mid = (body.get("mid") || "").trim();
+      if (user.suggestions && mid) { delete user.suggestions[mid]; saveStore(store); }
+      return redirect(res, "/app/emails");
+    }
 
     const appPaths = ["/app", "/app/emails", "/app/calendar", "/app/leads", "/app/connections"];
     if (appPaths.includes(url.pathname)) {
@@ -701,7 +823,7 @@ const server = http.createServer(async (req, res) => {
           <a class="tile" href="/app/emails">${badge(candidates.length)}<div class="tic">📧</div><div class="tname">Emails</div><div class="tsub">${candidates.length ? `${candidates.length} waiting on your answer` : "Invites and scheduling offers"}</div></a>
           <a class="tile" href="/app/calendar">${badge(events.length)}<div class="tic">📅</div><div class="tname">Calendar</div><div class="tsub">${events.length} event${events.length === 1 ? "" : "s"} today</div></a>
           <a class="tile" href="/app/leads">${badge(open.length)}<div class="tic">🎯</div><div class="tname">Lead follow-ups</div><div class="tsub">${open.length} open</div></a>
-          <a class="tile" href="/app/connections"><div class="tic">🔗</div><div class="tname">Connections</div><div class="tsub">Google connected</div></a>
+          <a class="tile" href="/app/connections"><div class="tic">🔗</div><div class="tname">Connections</div><div class="tsub">${user.ai_key ? "Google and AI connected" : "Google connected"}</div></a>
         </div>
       `));
       }
@@ -716,7 +838,16 @@ const server = http.createServer(async (req, res) => {
           <form class="inline" method="post" action="/api/calendar/add"><input type="hidden" name="cid" value="${esc(c.id)}"><input type="hidden" name="title" value="${esc(c.title)}"><input type="hidden" name="date" value="${esc(c.date)}"><input type="hidden" name="time" value="${esc(c.time)}"><button class="btn primary" type="submit">Add to calendar</button></form>
           <form class="inline" method="post" action="/api/calendar/dismiss"><input type="hidden" name="cid" value="${esc(c.id)}"><button class="btn" type="submit">No</button></form></div>`).join("")}` : `<p class="muted">Nothing waiting on your answer.</p>`}
         <h2>Email checks</h2>
-        ${emails.length ? `<ul>${emails.map((m) => `<li id="mail-${esc(m.id)}">${m.unread ? "<strong>New:</strong> " : ""}${esc(m.subject)} <span class="muted">from ${esc(m.from)}</span></li>`).join("")}</ul>` : `<p class="muted">No recent email.</p>`}
+        ${emails.length ? `<ul>${emails.map((m) => {
+          const s = (user.suggestions || {})[m.id];
+          const suggestUi = user.ai_key
+            ? `<form class="inline" method="post" action="/api/ai/suggest"><input type="hidden" name="mid" value="${esc(m.id)}"><button class="btn" type="submit">Suggest a reply</button></form>`
+            : `<a href="/app/connections">Add your AI key to get suggested replies</a>`;
+          const card = !s ? "" : s.error
+            ? `<div class="card"><strong>Suggested reply did not work.</strong><br><span class="muted">${esc(s.error)}</span></div>`
+            : `<div class="card">${s.action ? `<strong>Suggested move:</strong> ${esc(s.action)}<br>` : ""}<form method="post" action="/api/ai/send"><input type="hidden" name="mid" value="${esc(m.id)}"><textarea name="body" rows="7">${esc(s.draft)}</textarea><button class="btn primary" type="submit">Send reply</button></form><form class="inline" method="post" action="/api/ai/dismiss"><input type="hidden" name="mid" value="${esc(m.id)}"><button class="btn" type="submit">Dismiss</button></form></div>`;
+          return `<li id="mail-${esc(m.id)}">${m.unread ? "<strong>New:</strong> " : ""}${esc(m.subject)} <span class="muted">from ${esc(m.from)}</span><br>${suggestUi}${card}</li>`;
+        }).join("")}</ul>` : `<p class="muted">No recent email.</p>`}
       `));
       }
 
@@ -748,6 +879,10 @@ const server = http.createServer(async (req, res) => {
         return sendHtml(res, 200, page("Connections", `
         ${head("Connections")}
         <div class="card"><strong>Google:</strong> connected as ${esc(user.email)}<br><span class="muted">Calendar and Gmail. The app never sees your Google password. Disconnecting also revokes access at Google.</span></div>
+        <div class="card"><strong>AI suggested replies:</strong> ${user.ai_key
+          ? `connected, key ending in ${esc(user.ai_key_hint)}. Your drafts run on your own AI account, so the AI provider bills you directly, usually a fraction of a cent per draft.<br><form class="inline" method="post" action="/api/ai/key"><input type="hidden" name="remove" value="1"><button class="btn" type="submit">Remove key</button></form>`
+          : `not connected. Paste your own Anthropic API key and the Emails page will draft replies for you, with a suggested next move on each one. You pay the AI provider directly for your own drafts, usually a fraction of a cent each. Get a key at console.anthropic.com.<br><form method="post" action="/api/ai/key"><input type="password" name="key" placeholder="sk-ant-..." autocomplete="off"><button class="btn primary" type="submit">Save key</button></form>`}
+        </div>
         <div class="card"><strong>FollowUpBoss, Facebook, Zillow, Realtor.com:</strong> <span class="muted">not connected in this version. Zillow and Realtor.com leads arrive through the Gmail connection as email alerts.</span></div>
         <p><a href="/auth/signout">Sign out</a> · <a href="/auth/disconnect">Disconnect this Google account</a></p>
       `));
