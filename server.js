@@ -427,9 +427,6 @@ async function runPushCheck(store) {
       if (c.status === "pending") {
         if (canPush("push_candidates")) await send({ title: "Email needs your answer", body: `${plain(c.title)} · ${c.label}`, url: "/app/emails" });
         user.notified_candidates[c.id] = new Date(now).toISOString();
-      } else if (c.status === "auto_added" && now - new Date(c.detected_at || 0).getTime() < 24 * 3600 * 1000) {
-        if (canPush("push_showings")) await send({ title: "Showing added to your calendar", body: plain(c.title), url: "/app/calendar" });
-        user.notified_candidates[c.id] = new Date(now).toISOString();
       }
     }
     const win = oooWindow(user);
@@ -948,7 +945,6 @@ const server = http.createServer(async (req, res) => {
       user.prefs = user.prefs || {};
       user.prefs.push_followups = !!body.get("push_followups");
       user.prefs.push_candidates = !!body.get("push_candidates");
-      user.prefs.push_showings = !!body.get("push_showings");
       user.prefs.ai_model = body.get("ai_model") === "smart" ? "smart" : "fast";
       saveStore(store);
       return redirect(res, "/app/settings");
@@ -1137,9 +1133,6 @@ const server = http.createServer(async (req, res) => {
       for (const c of candidates) {
         notes.push({ href: `/app/emails#cand-${esc(c.id)}`, title: `Email from ${senderName(c.from)}, add to calendar?`, sub: `${plain(c.title)} · ${c.label}` });
       }
-      for (const c of autoAdded) {
-        notes.push({ href: "/app/calendar", title: plain(c.title), sub: `${c.label} · ${c.note || "Added to your calendar."}` });
-      }
       for (const m of emails.filter((e) => e.unread && !AUTOMATED_FROM.test(e.from)).slice(0, 10)) {
         notes.push({ href: `/app/emails#mail-${esc(m.id)}`, title: `New email from ${senderName(m.from)}`, sub: m.subject });
       }
@@ -1285,8 +1278,7 @@ const server = http.createServer(async (req, res) => {
         <form method="post" action="/api/settings/prefs">
           <div class="card">
           <label><input type="checkbox" name="push_followups"${chk(prefs.push_followups)}> Follow-up reminders, when a follow-up comes due</label><br>
-          <label><input type="checkbox" name="push_candidates"${chk(prefs.push_candidates)}> Emails that need your answer</label><br>
-          <label><input type="checkbox" name="push_showings"${chk(prefs.push_showings)}> Showings added to your calendar</label>
+          <label><input type="checkbox" name="push_candidates"${chk(prefs.push_candidates)}> Emails that need your answer</label>
           </div>
           <h2>Suggested replies</h2>
           <div class="card">
