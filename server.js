@@ -104,6 +104,7 @@ function page(title, body) {
   .note { display: block; border: 1px solid rgba(127,127,127,0.35); border-left: 4px solid #1a73e8; border-radius: 12px; padding: 12px 14px; margin: 10px 0; text-decoration: none; color: inherit; }
   .note .ntitle { font-weight: 600; }
   .tile.wide { grid-column: span 2; text-align: center; }
+  .mailbody { white-space: pre-wrap; word-break: break-word; margin-top: 10px; font-size: 0.95rem; }
   .stlogo { font-family: "Sora", system-ui, sans-serif; font-weight: 800; font-size: 1.65rem; letter-spacing: -0.5px; color: #0b5cad; }
   .stlogo span { color: #57b6e5; }
   .back { text-decoration: none; font-size: 0.95rem; }
@@ -241,8 +242,25 @@ async function aiSuggestReply(user, msg) {
   }
 }
 
-async function sendGmailReply(store, user, msg, bodyText) {
-  const toEmail = (msg.from.match(/<([^>]+)>/) || [])[1] || msg.from.trim();
+async function unreadMessages(store, user) {
+  const list = await googleGet(store, user, "https://gmail.googleapis.com/gmail/v1/users/me/messages?maxResults=25&q=" + encodeURIComponent("is:unread"));
+  const msgs = await Promise.all((list.messages || []).map((m) =>
+    googleGet(store, user, `https://gmail.googleapis.com/gmail/v1/users/me/messages/${m.id}?format=metadata&metadataHeaders=From&metadataHeaders=Subject&metadataHeaders=Date`).catch(() => null)
+  ));
+  const out = [];
+  for (const msg of msgs) {
+    if (!msg) continue;
+    const headers = Object.fromEntries((msg.payload?.headers || []).map((h) => [h.name, h.value]));
+    out.push({ id: msg.id, from: headers.From || "", subject: headers.Subject || "(no subject)", date: headers.Date || "" });
+  }
+  return out;
+}
+
+async function markRead(store, user, id) {
+  return googlePost(store, user, `https://gmail.googleapis.com/gmail/v1/users/me/messages/${id}/modify`, { removeLabelIds: ["UNREAD"] });
+}
+
+async function sendGmailReply(store, user, msg, bodyText) {  const toEmail = (msg.from.match(/<([^>]+)>/) || [])[1] || msg.from.trim();
   const subject = /^re:/i.test(msg.subject) ? msg.subject : `Re: ${msg.subject}`;
   const headers = [
     `To: ${toEmail}`,
@@ -646,6 +664,7 @@ const server = http.createServer(async (req, res) => {
         followups: existing.followups || [],
         candidates: existing.candidates || [],
         suggestions: existing.suggestions || {},
+        flow_skips: existing.flow_skips || [],
         ai_key: existing.ai_key || "",
         ai_key_hint: existing.ai_key_hint || "",
         linked_at: existing.linked_at || new Date().toISOString(),
@@ -748,23 +767,25 @@ const server = http.createServer(async (req, res) => {
         }
         saveStore(store);
       }
-      return redirect(res, `/app/emails#mail-${mid}`);
+      return redirect(res, body.get("back") === "flow" ? "/app/flow" : `/app/emails#mail-${mid}`);
     }
     if (url.pathname === "/api/ai/send" && req.method === "POST") {
       const body = await readBody(req);
       const mid = (body.get("mid") || "").trim();
       const text = (body.get("body") || "").trim();
+      const backFlow = body.get("back") === "flow";
       if (mid && text) {
         try {
           const msg = await getFullMessage(store, user, mid);
           await sendGmailReply(store, user, msg, text);
           if (user.suggestions) delete user.suggestions[mid];
+          if (backFlow) await markRead(store, user, mid).catch(() => {});
           saveStore(store);
         } catch {
           // Leave the suggestion in place so the user can retry.
         }
       }
-      return redirect(res, "/app/emails");
+      return redirect(res, backFlow ? "/app/flow" : "/app/emails");
     }
     if (url.pathname === "/api/ai/dismiss" && req.method === "POST") {
       const body = await readBody(req);
@@ -772,10 +793,32 @@ const server = http.createServer(async (req, res) => {
       if (user.suggestions && mid) { delete user.suggestions[mid]; saveStore(store); }
       return redirect(res, "/app/emails");
     }
+    if (url.pathname === "/api/flow/done" && req.method === "POST") {
+      const body = await readBody(req);
+      const mid = (body.get("mid") || "").trim();
+      if (mid) {
+        await markRead(store, user, mid).catch(() => {});
+        if (user.suggestions) delete user.suggestions[mid];
+        saveStore(store);
+      }
+      return redirect(res, "/app/flow");
+    }
+    if (url.pathname === "/api/flow/skip" && req.method === "POST") {
+      const body = await readBody(req);
+      const mid = (body.get("mid") || "").trim();
+      if (!user.flow_skips) user.flow_skips = [];
+      if (mid && !user.flow_skips.includes(mid)) { user.flow_skips.push(mid); saveStore(store); }
+      return redirect(res, "/app/flow");
+    }
+    if (url.pathname === "/api/flow/reset" && req.method === "POST") {
+      user.flow_skips = [];
+      saveStore(store);
+      return redirect(res, "/app/flow");
+    }
 
-    const appPaths = ["/app", "/app/emails", "/app/calendar", "/app/leads", "/app/connections"];
+    const appPaths = ["/app", "/app/emails", "/app/calendar", "/app/leads", "/app/connections", "/app/flow"];
     if (appPaths.includes(url.pathname)) {
-      const needsData = url.pathname !== "/app/leads" && url.pathname !== "/app/connections";
+      const needsData = url.pathname !== "/app/leads" && url.pathname !== "/app/connections" && url.pathname !== "/app/flow";
       let events = [], emails = [], candidates = [], dataError = "";
       if (needsData) {
         try {
@@ -841,6 +884,7 @@ const server = http.createServer(async (req, res) => {
         return sendHtml(res, 200, page("Emails", `
         ${head("Emails")}
         ${errCard}
+        <p><a class="btn primary" href="/app/flow" style="display:block;text-align:center;text-decoration:none">Work through unread emails, one at a time</a></p>
         ${candidates.length ? `<h2>Needs your answer</h2>
         <p class="muted">Found in your email and not on your calendar. These stay here until you answer each one.</p>
         ${candidates.map((c) => `<div class="card" id="cand-${esc(c.id)}"><strong>${esc(plain(c.title))}</strong><br><span class="muted">${esc(c.label)} · from ${esc(c.from)}</span><br>
@@ -882,6 +926,45 @@ const server = http.createServer(async (req, res) => {
         </form>
         ${open.map((f) => `<form method="post" action="/api/followups/toggle"><input type="hidden" name="id" value="${f.id}"><label><input type="checkbox" onchange="this.form.submit()"> ${esc(f.text)}</label></form>`).join("")}
         ${done.map((f) => `<form method="post" action="/api/followups/toggle"><input type="hidden" name="id" value="${f.id}"><label class="done"><input type="checkbox" checked onchange="this.form.submit()"> ${esc(f.text)}</label></form>`).join("")}
+      `));
+      }
+
+      if (url.pathname === "/app/flow") {
+        let unread = [], flowError = "";
+        try { unread = await unreadMessages(store, user); } catch (e) { flowError = String(e.message || e); }
+        const skips = user.flow_skips || [];
+        const queue = unread.filter((m) => !skips.includes(m.id));
+        let inner = "";
+        if (flowError) {
+          inner = `<div class="card"><strong>Could not load your unread email.</strong><br><span class="muted">${esc(flowError)}</span></div>`;
+        } else if (!unread.length) {
+          inner = `<div class="card"><strong>Inbox clear.</strong><br><span class="muted">No unread emails. Nice work.</span></div>`;
+        } else if (!queue.length) {
+          inner = `<div class="card"><strong>That is everything for now.</strong><br><span class="muted">You skipped ${skips.length} email${skips.length === 1 ? "" : "s"} in this pass.</span><br><form class="inline" method="post" action="/api/flow/reset"><button class="btn" type="submit">Review the skipped ones</button></form></div>`;
+        } else {
+          const cur = queue[0];
+          let full = null;
+          try { full = await getFullMessage(store, user, cur.id); } catch {}
+          const s = (user.suggestions || {})[cur.id];
+          const suggestUi = user.ai_key
+            ? `<form class="inline" method="post" action="/api/ai/suggest"><input type="hidden" name="mid" value="${esc(cur.id)}"><input type="hidden" name="back" value="flow"><button class="btn" type="submit">Suggest a reply</button></form>`
+            : `<a href="/app/connections">Add your AI key to get suggested replies</a>`;
+          const card = !s ? "" : s.error
+            ? `<div class="card"><strong>Suggested reply did not work.</strong><br><span class="muted">${esc(s.error)}</span></div>`
+            : `<div class="card">${s.action ? `<strong>Suggested move:</strong> ${esc(s.action)}<br>` : ""}<form method="post" action="/api/ai/send"><input type="hidden" name="mid" value="${esc(cur.id)}"><input type="hidden" name="back" value="flow"><textarea name="body" rows="7">${esc(s.draft)}</textarea><button class="btn primary" type="submit">Send reply and next</button></form><form class="inline" method="post" action="/api/ai/dismiss"><input type="hidden" name="mid" value="${esc(cur.id)}"><button class="btn" type="submit">Dismiss draft</button></form></div>`;
+          inner = `
+        <p class="muted">${queue.length} to go in this pass · ${unread.length} unread total</p>
+        <div class="card"><strong>${esc(cur.subject)}</strong><br><span class="muted">${esc(senderName(cur.from))}${fmtMailDate(cur.date) ? ` · ${esc(fmtMailDate(cur.date))}` : ""}</span>
+        <div class="mailbody">${esc(full ? full.body : "(could not load the email body)")}</div></div>
+        ${suggestUi}
+        ${card}
+        <form class="inline" method="post" action="/api/flow/done"><input type="hidden" name="mid" value="${esc(cur.id)}"><button class="btn primary" type="submit">Done, next email</button></form>
+        <form class="inline" method="post" action="/api/flow/skip"><input type="hidden" name="mid" value="${esc(cur.id)}"><button class="btn" type="submit">Skip for now</button></form>`;
+        }
+        return sendHtml(res, 200, page("Inbox flow", `
+        ${head("Inbox flow")}
+        ${inner}
+        <p><a href="/app/emails">See the full email list instead</a></p>
       `));
       }
 
