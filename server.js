@@ -103,6 +103,9 @@ function page(title, body) {
   .badge { position: absolute; top: 10px; right: 10px; background: #d93025; color: #fff; border-radius: 999px; min-width: 23px; height: 23px; display: flex; align-items: center; justify-content: center; font-size: 0.78rem; font-weight: 700; padding: 0 6px; box-sizing: border-box; }
   .note { display: block; border: 1px solid rgba(127,127,127,0.35); border-left: 4px solid #1a73e8; border-radius: 12px; padding: 12px 14px; margin: 10px 0; text-decoration: none; color: inherit; }
   .note .ntitle { font-weight: 600; }
+  .tile.wide { grid-column: span 2; text-align: center; }
+  .stlogo { font-family: "Sora", system-ui, sans-serif; font-weight: 800; font-size: 1.65rem; letter-spacing: -0.5px; color: #0b5cad; }
+  .stlogo span { color: #57b6e5; }
   .back { text-decoration: none; font-size: 0.95rem; }
   ul { padding-left: 1.1em; } li { margin: 0.35em 0; }
   input[type=email], input[type=text], input[type=password], textarea { width: 100%; padding: 10px; border-radius: 8px; border: 1px solid rgba(127,127,127,0.5); box-sizing: border-box; font: inherit; }
@@ -823,8 +826,8 @@ const server = http.createServer(async (req, res) => {
           <a class="tile" href="/app/emails">${badge(candidates.length)}<div class="tic">📧</div><div class="tname">Emails</div><div class="tsub">${candidates.length ? `${candidates.length} waiting on your answer` : "Invites and scheduling offers"}</div></a>
           <a class="tile" href="/app/calendar">${badge(events.length)}<div class="tic">📅</div><div class="tname">Calendar</div><div class="tsub">${events.length} event${events.length === 1 ? "" : "s"} today</div></a>
           <a class="tile" href="/app/leads">${badge(open.length)}<div class="tic">🎯</div><div class="tname">Lead follow-ups</div><div class="tsub">${open.length} open</div></a>
-          <a class="tile" href="https://agent.showingtime.com" target="_blank" rel="noopener"><div class="tic">🏡</div><div class="tname">ShowingTime</div><div class="tsub">Open ShowingTime</div></a>
           <a class="tile" href="/app/connections"><div class="tic">🔗</div><div class="tname">Connections</div><div class="tsub">${user.ai_key ? "Google and AI connected" : "Google connected"}</div></a>
+          <a class="tile wide" href="https://agent.showingtime.com" target="_blank" rel="noopener"><div class="stlogo">Showing<span>Time</span></div><div class="tname">Schedule a showing</div><div class="tsub">Opens ShowingTime in a new tab</div></a>
         </div>
       `));
       }
