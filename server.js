@@ -103,6 +103,9 @@ function page(title, body) {
   .tile .tsub { opacity: 0.75; font-size: 0.85rem; margin-top: 2px; }
   .badge { position: absolute; top: 10px; right: 10px; background: #d93025; color: #fff; border-radius: 999px; min-width: 23px; height: 23px; display: flex; align-items: center; justify-content: center; font-size: 0.78rem; font-weight: 700; padding: 0 6px; box-sizing: border-box; }
   .note { display: block; border: 1px solid rgba(127,127,127,0.35); border-left: 4px solid #1a73e8; border-radius: 12px; padding: 12px 14px; margin: 10px 0; text-decoration: none; color: inherit; }
+  .banner { display: block; border: 1px solid rgba(127,127,127,0.35); border-left: 6px solid #d93025; border-radius: 12px; padding: 16px; margin: 12px 0; text-decoration: none; color: inherit; }
+  .banner .btitle { font-size: 1.12rem; font-weight: 700; }
+  .banner.allclear { border-left-color: #188038; }
   .note .ntitle { font-weight: 600; }
   .tile.wide { grid-column: span 2; text-align: center; }
   .mailbody { white-space: pre-wrap; word-break: break-word; margin-top: 10px; font-size: 0.95rem; }
@@ -1152,8 +1155,7 @@ const server = http.createServer(async (req, res) => {
         <h1>Today</h1>
         <p class="muted">Signed in as ${esc(user.name || user.email)}. <a href="/auth/signout">Sign out</a></p>
         ${errCard}
-        <h2>Notifications</h2>
-        ${notes.length ? notes.slice(0, 6).map((n) => `<a class="note" href="${n.href}"><span class="ntitle">${esc(n.title)}</span><br><span class="muted">${esc(n.sub)}</span></a>`).join("") : `<p class="muted">Nothing needs you right now.</p>`}
+        ${notes.length ? `<a class="banner" href="${notes[0].href}"><span class="btitle">${esc(notes[0].title)}</span><br><span class="muted">${esc(notes[0].sub)}</span>${notes.length > 1 ? `<br><span class="muted">+${notes.length - 1} more waiting</span>` : ""}</a>` : `<div class="banner allclear"><span class="btitle">All caught up</span><br><span class="muted">Nothing needs you right now.</span></div>`}
         <div class="tiles">
           <a class="tile" href="/app/emails">${badge(candidates.length)}<div class="tic">📧</div><div class="tname">Emails</div><div class="tsub">${candidates.length ? `${candidates.length} waiting on your answer` : "Invites and scheduling offers"}</div></a>
           <a class="tile" href="/app/calendar">${badge(events.length)}<div class="tic">📅</div><div class="tname">Calendar</div><div class="tsub">${events.length} event${events.length === 1 ? "" : "s"} today</div></a>
