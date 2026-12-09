@@ -33,6 +33,10 @@ const SCOPES = [
   "https://www.googleapis.com/auth/drive.readonly",
 ];
 
+const MS_CLIENT_ID = process.env.MICROSOFT_CLIENT_ID || "";
+const MS_CLIENT_SECRET = process.env["MICROSOFT_" + "CLIENT_SECRET"] || "";
+const MS_SCOPES = "openid profile email offline_access User.Read Mail.ReadWrite Mail.Send Calendars.ReadWrite Files.Read";
+
 // ---------- tiny JSON store ----------
 // When DATABASE_URL is set, the store lives in Postgres (one row, id 1) and is
 // held in memory with write-through saves, so deploys and restarts cannot wipe
@@ -112,6 +116,28 @@ function readSession(req) {
   }
 }
 const clearSessionCookie = "session=; HttpOnly; Path=/; SameSite=Lax; Max-Age=0";
+
+// Short-lived signed cookie marking a Google sign-in as "connect this Google
+// account to the signed-in user" instead of "sign in as that Google user".
+function makeConnectCookie(email) {
+  const payload = Buffer.from(JSON.stringify({ email, t: Date.now() })).toString("base64url");
+  return `gconnect=${payload}.${sign(payload)}; HttpOnly; Path=/; SameSite=Lax; Max-Age=600`;
+}
+function readConnectCookie(req) {
+  const raw = (req.headers.cookie || "").split(";").map((s) => s.trim()).find((s) => s.startsWith("gconnect="));
+  if (!raw) return null;
+  const value = raw.slice("gconnect=".length);
+  const [payload, sig] = value.split(".");
+  if (!payload || !sig || sign(payload) !== sig) return null;
+  try {
+    const data = JSON.parse(Buffer.from(payload, "base64url").toString("utf8"));
+    if (Date.now() - (data.t || 0) > 600000) return null;
+    return data.email || null;
+  } catch {
+    return null;
+  }
+}
+const clearConnectCookie = "gconnect=; HttpOnly; Path=/; SameSite=Lax; Max-Age=0";
 
 // ---------- helpers ----------
 function esc(s) {
@@ -283,6 +309,228 @@ async function googlePost(store, user, url, payload) {
   if (!r.ok) throw new Error(`google api ${r.status}: ${await r.text()}`);
   return r.json();
 }
+
+// ---------- providers: Google and Microsoft, interchangeable ----------
+// Sign-in is only identity. Each service (mail, calendar, files) reads from
+// whichever provider the user connected for it: user.providers picks, and the
+// sign-in provider is the default. Google tokens live at the top level of the
+// user record (the original shape); Microsoft tokens live under user.ms.
+function googleConnected(user) { return Boolean(user && user.refresh_token); }
+function msConnected(user) { return Boolean(user && user.ms && user.ms.refresh_token); }
+function providerFor(user, service) {
+  const want = user.providers && user.providers[service];
+  if (want === "microsoft" && msConnected(user)) return "microsoft";
+  if (want === "google" && googleConnected(user)) return "google";
+  if (googleConnected(user)) return "google";
+  if (msConnected(user)) return "microsoft";
+  return null;
+}
+
+// ---------- Microsoft OAuth and Graph ----------
+function msState(mode) {
+  const payload = Buffer.from(JSON.stringify({ mode, t: Date.now() })).toString("base64url");
+  return `${payload}.${sign(payload)}`;
+}
+function msStateMode(state) {
+  const [payload, sig] = String(state || "").split(".");
+  if (!payload || !sig || sign(payload) !== sig) return null;
+  try {
+    const data = JSON.parse(Buffer.from(payload, "base64url").toString("utf8"));
+    if (Date.now() - (data.t || 0) > 600000) return null;
+    return data.mode || null;
+  } catch { return null; }
+}
+function msAuthUrl(mode) {
+  const params = new URLSearchParams({
+    client_id: MS_CLIENT_ID,
+    redirect_uri: `${BASE_URL}/auth/microsoft/callback`,
+    response_type: "code",
+    response_mode: "query",
+    scope: MS_SCOPES,
+    state: msState(mode),
+    prompt: "select_account",
+  });
+  return `https://login.microsoftonline.com/common/oauth2/v2.0/authorize?${params}`;
+}
+async function msTokenRequest(params) {
+  const r = await fetch("https://login.microsoftonline.com/common/oauth2/v2.0/token", {
+    method: "POST",
+    signal: AbortSignal.timeout(10000),
+    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({ client_id: MS_CLIENT_ID, ["client_" + "secret"]: MS_CLIENT_SECRET, ...params }),
+  });
+  if (!r.ok) throw new Error(`microsoft token failed: ${r.status} ${(await r.text()).slice(0, 200)}`);
+  return r.json();
+}
+async function msExchangeCode(code) {
+  return msTokenRequest({ code, redirect_uri: `${BASE_URL}/auth/microsoft/callback`, grant_type: "authorization_code", scope: MS_SCOPES });
+}
+async function msAccessToken(store, user) {
+  const ms = user.ms || {};
+  if (ms.access_token && ms.expires_at && Date.now() < ms.expires_at) return ms.access_token;
+  const t = await msTokenRequest({ refresh_token: ms.refresh_token, grant_type: "refresh_token", scope: MS_SCOPES });
+  ms.access_token = t.access_token;
+  if (t.refresh_token) ms.refresh_token = t.refresh_token;
+  ms.expires_at = Date.now() + (t.expires_in - 60) * 1000;
+  user.ms = ms;
+  saveStore(store);
+  return ms.access_token;
+}
+async function graphReq(store, user, method, url, payload, headers = {}) {
+  const token = await msAccessToken(store, user);
+  const r = await fetch(url, {
+    method,
+    headers: { Authorization: `Bearer ${token}`, ...(payload ? { "Content-Type": "application/json" } : {}), ...headers },
+    body: payload ? JSON.stringify(payload) : undefined,
+    signal: AbortSignal.timeout(15000),
+  });
+  if (!r.ok) throw new Error(`microsoft api ${r.status}: ${(await r.text()).slice(0, 200)}`);
+  if (r.status === 204) return {};
+  return r.json().catch(() => ({}));
+}
+function msFrom(m) {
+  const ea = (m && m.from && m.from.emailAddress) || {};
+  if (!ea.address) return "";
+  return ea.name ? `${ea.name} <${ea.address}>` : ea.address;
+}
+function htmlToText(html) {
+  return String(html || "")
+    .replace(/<style[\s\S]*?<\/style>/gi, " ")
+    .replace(/<script[\s\S]*?<\/script>/gi, " ")
+    .replace(/<br\s*\/?>/gi, "\n")
+    .replace(/<\/p>/gi, "\n\n")
+    .replace(/<[^>]+>/g, " ")
+    .replace(/&nbsp;/gi, " ")
+    .replace(/&amp;/gi, "&")
+    .replace(/&#39;|&apos;/gi, "'")
+    .replace(/&quot;/gi, '"')
+    .replace(/&lt;/gi, "<")
+    .replace(/&gt;/gi, ">")
+    .replace(/[ \t]+\n/g, "\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+}
+async function msMailList(store, user, unreadOnly) {
+  const filter = unreadOnly ? "&$filter=" + encodeURIComponent("isRead eq false") : "";
+  const data = await graphReq(store, user, "GET", `https://graph.microsoft.com/v1.0/me/mailFolders/inbox/messages?$top=25&$orderby=${encodeURIComponent("receivedDateTime desc")}&$select=id,from,subject,receivedDateTime,isRead${filter}`);
+  return (data.value || []).map((m) => ({ id: m.id, from: msFrom(m), subject: m.subject || "(no subject)", date: m.receivedDateTime || "", unread: m.isRead === false }));
+}
+async function msGetFullMessage(store, user, id) {
+  const m = await graphReq(store, user, "GET", `https://graph.microsoft.com/v1.0/me/messages/${encodeURIComponent(id)}?$select=id,conversationId,from,subject,internetMessageId,body`);
+  const rawBody = (m.body && m.body.content) || "";
+  const body = m.body && m.body.contentType === "html" ? htmlToText(rawBody) : String(rawBody || "");
+  return {
+    id: m.id,
+    threadId: m.conversationId || "",
+    from: msFrom(m),
+    subject: m.subject || "(no subject)",
+    messageId: m.internetMessageId || "",
+    body: body.replace(/[ \t]+\n/g, "\n").replace(/\n{3,}/g, "\n\n").trim().slice(0, 6000),
+  };
+}
+async function msMarkRead(store, user, id) {
+  return graphReq(store, user, "PATCH", `https://graph.microsoft.com/v1.0/me/messages/${encodeURIComponent(id)}`, { isRead: true });
+}
+async function msSendReply(store, user, msg, bodyText) {
+  return graphReq(store, user, "POST", `https://graph.microsoft.com/v1.0/me/messages/${encodeURIComponent(msg.id)}/reply`, { comment: bodyText });
+}
+async function msSendNew(store, user, to, subject, bodyText) {
+  return graphReq(store, user, "POST", "https://graph.microsoft.com/v1.0/me/sendMail", {
+    message: { subject, body: { contentType: "Text", content: bodyText }, toRecipients: [{ emailAddress: { address: to } }] },
+    saveToSentItems: true,
+  });
+}
+function msMapEvent(ev) {
+  const base = { id: ev.id, summary: ev.subject || "(no title)", location: (ev.location && ev.location.displayName) || "", description: ev.bodyPreview || "" };
+  if (ev.isAllDay) {
+    return { ...base, start: { date: String(ev.start.dateTime).slice(0, 10) }, end: { date: String(ev.end.dateTime).slice(0, 10) } };
+  }
+  const conv = (dt) => wallToInstant(DEFAULT_TZ, String(dt).slice(0, 10), String(dt).slice(11, 16));
+  return { ...base, start: { dateTime: conv(ev.start.dateTime) }, end: { dateTime: conv(ev.end.dateTime) } };
+}
+async function msCalendarView(store, user, startIso, endIso) {
+  const data = await graphReq(store, user, "GET", `https://graph.microsoft.com/v1.0/me/calendarview?startDateTime=${encodeURIComponent(startIso)}&endDateTime=${encodeURIComponent(endIso)}&$top=250&$orderby=${encodeURIComponent("start/dateTime")}&$select=id,subject,start,end,location,bodyPreview,isAllDay`, null, { Prefer: `outlook.timezone="${DEFAULT_TZ}"` });
+  return (data.value || []).map(msMapEvent);
+}
+async function msTodayEvents(store, user) {
+  const now = new Date();
+  const start = new Date(now); start.setHours(0, 0, 0, 0);
+  const end = new Date(now); end.setHours(23, 59, 59, 999);
+  return msCalendarView(store, user, start.toISOString(), end.toISOString());
+}
+async function msMonthEvents(store, user, y, mo) {
+  const start = new Date(Date.UTC(y, mo - 1, 1) - 2 * 86400000);
+  const end = new Date(Date.UTC(y, mo, 1) + 2 * 86400000);
+  const items = await msCalendarView(store, user, start.toISOString(), end.toISOString());
+  const fmt = new Intl.DateTimeFormat("en-CA", { timeZone: DEFAULT_TZ, year: "numeric", month: "2-digit", day: "2-digit" });
+  const byDay = {};
+  for (const ev of items) {
+    const key = ev.start?.date || (ev.start?.dateTime ? fmt.format(new Date(ev.start.dateTime)) : "");
+    if (!key) continue;
+    (byDay[key] = byDay[key] || []).push(ev);
+  }
+  return byDay;
+}
+async function msEventsOnDay(store, user, { year, month, day }) {
+  const start = new Date(Date.UTC(year, month, day, 5, 0, 0));
+  const end = new Date(Date.UTC(year, month, day + 1, 5, 0, 0));
+  return msCalendarView(store, user, start.toISOString(), end.toISOString());
+}
+async function msAddCalendarEvent(store, user, { title, date, time, endTime, location, description }) {
+  let start, end, isAllDay = false;
+  if (time) {
+    let endT = endTime;
+    if (!endT) {
+      const [h, min] = time.split(":").map(Number);
+      endT = `${String((h + 1) % 24).padStart(2, "0")}:${String(min).padStart(2, "0")}`;
+    }
+    start = { dateTime: `${date}T${time}:00`, timeZone: DEFAULT_TZ };
+    end = { dateTime: `${date}T${endT}:00`, timeZone: DEFAULT_TZ };
+  } else {
+    isAllDay = true;
+    const next = new Date(`${date}T00:00:00Z`);
+    next.setUTCDate(next.getUTCDate() + 1);
+    const nextStr = next.toISOString().slice(0, 10);
+    start = { dateTime: `${date}T00:00:00`, timeZone: DEFAULT_TZ };
+    end = { dateTime: `${nextStr}T00:00:00`, timeZone: DEFAULT_TZ };
+  }
+  const ev = { subject: title, isAllDay, start, end };
+  if (location) ev.location = { displayName: location };
+  if (description) ev.body = { contentType: "Text", content: description };
+  return graphReq(store, user, "POST", "https://graph.microsoft.com/v1.0/me/events", ev);
+}
+async function msDeleteCalendarEvent(store, user, eventId) {
+  const token = await msAccessToken(store, user);
+  const r = await fetch(`https://graph.microsoft.com/v1.0/me/events/${encodeURIComponent(eventId)}`, { method: "DELETE", headers: { Authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(8000) });
+  if (!r.ok && r.status !== 404) throw new Error(`microsoft calendar delete failed: ${r.status}`);
+}
+async function msDriveFiles(store, user, q) {
+  const url = q
+    ? `https://graph.microsoft.com/v1.0/me/drive/root/search(q='${encodeURIComponent(q.replace(/'/g, "''"))}')?$top=20&$select=id,name,webUrl,lastModifiedDateTime,file,folder`
+    : "https://graph.microsoft.com/v1.0/me/drive/recent?$top=20&$select=id,name,webUrl,lastModifiedDateTime,file,folder";
+  const data = await graphReq(store, user, "GET", url);
+  return (data.value || []).map((f) => ({
+    id: f.id,
+    name: f.name,
+    mimeType: f.folder ? "application/vnd.google-apps.folder" : (f.file && f.file.mimeType) || "",
+    modifiedTime: f.lastModifiedDateTime || "",
+    webViewLink: f.webUrl || "#",
+  }));
+}
+
+// ---------- service dispatchers: pick the provider per service ----------
+async function mailUnread(store, user) { return providerFor(user, "mail") === "microsoft" ? msMailList(store, user, true) : unreadMessages(store, user); }
+async function mailHighlights(store, user) { return providerFor(user, "mail") === "microsoft" ? msMailList(store, user, false) : inboxHighlights(store, user); }
+async function mailFull(store, user, id) { return providerFor(user, "mail") === "microsoft" ? msGetFullMessage(store, user, id) : getFullMessage(store, user, id); }
+async function mailMarkRead(store, user, id) { return providerFor(user, "mail") === "microsoft" ? msMarkRead(store, user, id) : markRead(store, user, id); }
+async function mailReply(store, user, msg, text) { return providerFor(user, "mail") === "microsoft" ? msSendReply(store, user, msg, text) : sendGmailReply(store, user, msg, text); }
+async function mailSendNew(store, user, to, subject, text) { return providerFor(user, "mail") === "microsoft" ? msSendNew(store, user, to, subject, text) : sendGmailNew(store, user, to, subject, text); }
+async function calToday(store, user) { return providerFor(user, "calendar") === "microsoft" ? msTodayEvents(store, user) : todayEvents(store, user); }
+async function calMonth(store, user, y, mo) { return providerFor(user, "calendar") === "microsoft" ? msMonthEvents(store, user, y, mo) : monthEvents(store, user, y, mo); }
+async function calEventsOnDay(store, user, day) { return providerFor(user, "calendar") === "microsoft" ? msEventsOnDay(store, user, day) : eventsOnDay(store, user, day); }
+async function calAdd(store, user, ev) { return providerFor(user, "calendar") === "microsoft" ? msAddCalendarEvent(store, user, ev) : addCalendarEvent(store, user, ev); }
+async function calDelete(store, user, id) { return providerFor(user, "calendar") === "microsoft" ? msDeleteCalendarEvent(store, user, id) : deleteCalendarEvent(store, user, id); }
+async function filesList(store, user, q) { return providerFor(user, "files") === "microsoft" ? msDriveFiles(store, user, q) : driveFiles(store, user, q); }
 
 // ---------- AI suggested replies (bring your own key) ----------
 const AI_MODEL = process.env.AI_MODEL || "claude-haiku-4-5";
@@ -463,9 +711,9 @@ async function oooPass(store, user, win, now) {
     const senderEmail = (emailM ? emailM[1] : "").toLowerCase();
     if (!senderEmail || senderEmail === (user.email || "").toLowerCase()) continue;
     if (replied.has(senderEmail)) continue;
-    const full = await getFullMessage(store, user, m.id).catch(() => null);
+    const full = await mailFull(store, user, m.id).catch(() => null);
     if (!full) continue;
-    await sendGmailReply(store, user, full, ooo.message);
+    await mailReply(store, user, full, ooo.message);
     replied.add(senderEmail);
     sent++;
   }
@@ -480,7 +728,6 @@ async function runPushCheck(store) {
   if (store.last_push_check && now - new Date(store.last_push_check).getTime() < 10 * 60 * 1000) return "too soon";
   store.last_push_check = new Date(now).toISOString();
   for (const user of Object.values(store.users || {})) {
-    if (!user.refresh_token) continue;
     user.push_subs = user.push_subs || [];
     user.notified_followups = user.notified_followups || {};
     user.notified_candidates = user.notified_candidates || {};
@@ -509,10 +756,10 @@ async function runPushCheck(store) {
       }
     }
     for (const id of [...(user.flow_done || [])]) {
-      try { await markRead(store, user, id); user.flow_done = user.flow_done.filter((x) => x !== id); } catch {}
+      try { await mailMarkRead(store, user, id); user.flow_done = user.flow_done.filter((x) => x !== id); } catch {}
     }
     const win = oooWindow(user);
-    if (win && now >= win.startMs && now <= win.endMs) {
+    if (win && user.refresh_token && now >= win.startMs && now <= win.endMs) {
       try { await oooPass(store, user, win, now); } catch {}
     }
   }
@@ -752,7 +999,7 @@ function parseShowingTime(subject, text, fromHeader) {
 }
 async function autoAddShowing(store, user, parsed) {
   const [y, mo, d] = parsed.date.split("-").map(Number);
-  const dayEvents = await eventsOnDay(store, user, { year: y, month: mo - 1, day: d }).catch(() => []);
+  const dayEvents = await calEventsOnDay(store, user, { year: y, month: mo - 1, day: d }).catch(() => []);
   const streetKey = parsed.address.split(",")[0].toLowerCase().trim();
   const [sh, sm] = parsed.startTime.split(":").map(Number);
   const [eh, em] = parsed.endTime.split(":").map(Number);
@@ -773,10 +1020,10 @@ async function autoAddShowing(store, user, parsed) {
   if (mine.some((ev) => (ev.description || "").includes(DETAIL_MARKER))) return "already";
   let replaced = false;
   for (const ev of mine) {
-    await deleteCalendarEvent(store, user, ev.id).catch(() => {});
+    await calDelete(store, user, ev.id).catch(() => {});
     replaced = true;
   }
-  await addCalendarEvent(store, user, {
+  await calAdd(store, user, {
     title: `Showing: ${parsed.address}${parsed.buyer ? ` (${parsed.buyer})` : ""}`,
     date: parsed.date,
     time: parsed.startTime,
@@ -856,7 +1103,7 @@ async function emailEventCandidates(store, user) {
     if (!when || when.hh === null) continue;
     const candDate = new Date(when.year, when.month, when.day);
     if (candDate < today || candDate > horizon) continue;
-    const dayEvents = await eventsOnDay(store, user, when).catch(() => []);
+    const dayEvents = await calEventsOnDay(store, user, when).catch(() => []);
     const words = titleWords(subject);
     const candMins = when.hh * 60 + when.mm;
     const already = dayEvents.some((ev) => {
@@ -1032,14 +1279,15 @@ const server = http.createServer(async (req, res) => {
       const session = readSession(req);
       if (session && store.users[session.email]) return redirect(res, "/app");
       const configured = Boolean(CLIENT_ID && CLIENT_SECRET);
+      const msConfigured = Boolean(MS_CLIENT_ID && MS_CLIENT_SECRET);
       return sendHtml(res, 200, page("Agent Assistant", `
         <div class="auth">
         <img class="logo-hero" src="/logo.webp" alt="Agent Assistant logo">
         <p class="brand">Agent <span class="accent">Assistant</span></p>
         <p class="tagline">The real estate agent's perfect assistant.</p>
-        ${configured
-          ? `<a class="gbtn" href="/auth/google"><svg viewBox="0 0 48 48" aria-hidden="true"><path fill="#FFC107" d="M43.6 20.1H42V20H24v8h11.3C33.7 32.7 29.2 36 24 36c-6.6 0-12-5.4-12-12s5.4-12 12-12c3.1 0 5.9 1.2 8 3l5.7-5.7C34.3 6.1 29.3 4 24 4 13 4 4 13 4 24s9 20 20 20 20-9 20-20c0-1.3-.1-2.6-.4-3.9z"/><path fill="#FF3D00" d="M6.3 14.7l6.6 4.8C14.7 15.1 19 12 24 12c3.1 0 5.9 1.2 8 3l5.7-5.7C34.3 6.1 29.3 4 24 4 16.3 4 9.7 8.3 6.3 14.7z"/><path fill="#4CAF50" d="M24 44c5.2 0 9.9-2 13.4-5.2l-6.2-5.2C29.2 35.1 26.7 36 24 36c-5.2 0-9.6-3.3-11.3-8l-6.5 5C9.5 39.6 16.2 44 24 44z"/><path fill="#1976D2" d="M43.6 20.1H42V20H24v8h11.3c-.8 2.2-2.2 4.2-4.1 5.6l6.2 5.2C36.9 39.2 44 34 44 24c0-1.3-.1-2.6-.4-3.9z"/></svg>Continue with Google</a><div class="or">OR</div><p class="muted">New here or already signed up, the same button does both. There is no separate log in.</p>`
-          : `<div class="card"><strong>Almost ready.</strong><p class="muted">Google sign-in is not switched on yet. The app owner still needs to add the Google client ID and secret (see the setup steps in README.md).</p></div>`}
+        ${configured || msConfigured
+          ? `${configured ? `<a class="gbtn" href="/auth/google"><svg viewBox="0 0 48 48" aria-hidden="true"><path fill="#FFC107" d="M43.6 20.1H42V20H24v8h11.3C33.7 32.7 29.2 36 24 36c-6.6 0-12-5.4-12-12s5.4-12 12-12c3.1 0 5.9 1.2 8 3l5.7-5.7C34.3 6.1 29.3 4 24 4 13 4 4 13 4 24s9 20 20 20 20-9 20-20c0-1.3-.1-2.6-.4-3.9z"/><path fill="#FF3D00" d="M6.3 14.7l6.6 4.8C14.7 15.1 19 12 24 12c3.1 0 5.9 1.2 8 3l5.7-5.7C34.3 6.1 29.3 4 24 4 16.3 4 9.7 8.3 6.3 14.7z"/><path fill="#4CAF50" d="M24 44c5.2 0 9.9-2 13.4-5.2l-6.2-5.2C29.2 35.1 26.7 36 24 36c-5.2 0-9.6-3.3-11.3-8l-6.5 5C9.5 39.6 16.2 44 24 44z"/><path fill="#1976D2" d="M43.6 20.1H42V20H24v8h11.3c-.8 2.2-2.2 4.2-4.1 5.6l6.2 5.2C36.9 39.2 44 34 44 24c0-1.3-.1-2.6-.4-3.9z"/></svg>Continue with Google</a>` : ""}${msConfigured ? `<a class="gbtn" href="/auth/microsoft"><svg viewBox="0 0 23 23" aria-hidden="true"><rect x="1" y="1" width="10" height="10" fill="#f35325"/><rect x="12" y="1" width="10" height="10" fill="#81bc06"/><rect x="1" y="12" width="10" height="10" fill="#05a6f0"/><rect x="12" y="12" width="10" height="10" fill="#ffba08"/></svg>Continue with Microsoft</a>` : ""}<p class="muted">New here or already signed up, the same buttons do both. There is no separate log in.</p>`
+          : `<div class="card"><strong>Almost ready.</strong><p class="muted">Google sign-in is not switched on yet. The app owner still needs to add the Google or Microsoft client ID and secret (see the setup steps in README.md).</p></div>`}
         </div>
         <h2 class="offers">What Agent Assistant does for you</h2>
         <div class="card"><strong>Calendar and reminders</strong><br><span class="muted">Showings, closings, and deadlines in one Today view.</span></div>
@@ -1060,6 +1308,16 @@ const server = http.createServer(async (req, res) => {
       const info = await (await fetch("https://openidconnect.googleapis.com/v1/userinfo", { signal: AbortSignal.timeout(10000), headers: { Authorization: `Bearer ${tokens.access_token}` } })).json();
       const email = info.email;
       if (!email) return sendHtml(res, 400, page("Sign-in failed", "<p>Google did not return an email address.</p>"));
+      const connectEmail = readConnectCookie(req);
+      if (connectEmail && connectEmail !== email && store.users[connectEmail]) {
+        const target = store.users[connectEmail];
+        target.google_email = email;
+        target.access_token = tokens.access_token;
+        if (tokens.refresh_token) target.refresh_token = tokens.refresh_token;
+        target.expires_at = Date.now() + (tokens.expires_in - 60) * 1000;
+        saveStore(store);
+        return redirect(res, "/app/connections", { "Set-Cookie": clearConnectCookie });
+      }
       const existing = store.users[email] || {};
       store.users[email] = {
         email,
@@ -1068,6 +1326,9 @@ const server = http.createServer(async (req, res) => {
         access_token: tokens.access_token,
         refresh_token: tokens.refresh_token || existing.refresh_token || "",
         expires_at: Date.now() + (tokens.expires_in - 60) * 1000,
+        google_email: email,
+        ms: existing.ms || null,
+        providers: existing.providers || { mail: "google", calendar: "google", files: "google" },
         followups: existing.followups || [],
         contacts: existing.contacts || [],
         candidates: existing.candidates || [],
@@ -1087,6 +1348,91 @@ const server = http.createServer(async (req, res) => {
       };
       saveStore(store);
       return redirect(res, "/app", { "Set-Cookie": makeSessionCookie(email) });
+    }
+
+    if (url.pathname === "/connect/google") {
+      const session = readSession(req);
+      if (!session || !store.users[session.email]) return redirect(res, "/auth/google");
+      if (!CLIENT_ID) return sendHtml(res, 500, page("Not configured", "<p>GOOGLE_CLIENT_ID is not set on the server.</p>"));
+      return redirect(res, authUrl(), { "Set-Cookie": makeConnectCookie(session.email) });
+    }
+
+    if (url.pathname === "/auth/microsoft") {
+      if (!MS_CLIENT_ID) return sendHtml(res, 500, page("Not configured", "<p>Microsoft sign-in is not set on the server.</p>"));
+      const session = readSession(req);
+      const mode = session && store.users[session.email] ? "connect" : "login";
+      return redirect(res, msAuthUrl(mode));
+    }
+
+    if (url.pathname === "/auth/microsoft/callback") {
+      const code = url.searchParams.get("code");
+      const mode = msStateMode(url.searchParams.get("state"));
+      if (!code || !mode) return sendHtml(res, 400, page("Sign-in failed", "<p>Microsoft did not return a valid sign-in code.</p>"));
+      const tokens = await msExchangeCode(code);
+      const me = await (await fetch("https://graph.microsoft.com/v1.0/me?$select=displayName,mail,userPrincipalName", { signal: AbortSignal.timeout(10000), headers: { Authorization: `Bearer ${tokens.access_token}` } })).json();
+      const email = me.mail || me.userPrincipalName;
+      if (!email) return sendHtml(res, 400, page("Sign-in failed", "<p>Microsoft did not return an email address.</p>"));
+      const msData = {
+        access_token: tokens.access_token,
+        refresh_token: tokens.refresh_token || "",
+        expires_at: Date.now() + (tokens.expires_in - 60) * 1000,
+        email,
+        name: me.displayName || "",
+      };
+      if (mode === "connect") {
+        const session = readSession(req);
+        if (session && store.users[session.email]) {
+          const target = store.users[session.email];
+          target.ms = msData;
+          saveStore(store);
+          return redirect(res, "/app/connections");
+        }
+      }
+      const existing = store.users[email];
+      if (existing) {
+        existing.ms = msData;
+        if (!existing.name && msData.name) existing.name = msData.name;
+        saveStore(store);
+        return redirect(res, "/app", { "Set-Cookie": makeSessionCookie(email) });
+      }
+      store.users[email] = {
+        email,
+        name: msData.name,
+        picture: "",
+        access_token: "",
+        refresh_token: "",
+        expires_at: 0,
+        google_email: "",
+        ms: msData,
+        providers: { mail: "microsoft", calendar: "microsoft", files: "microsoft" },
+        followups: [],
+        contacts: [],
+        candidates: [],
+        suggestions: {},
+        flow_skips: [],
+        flow_done: [],
+        push_subs: [],
+        notified_followups: {},
+        notified_candidates: {},
+        prefs: {},
+        summaries: {},
+        ooo: null,
+        ooo_replied: {},
+        ai_key: "",
+        ai_key_hint: "",
+        linked_at: new Date().toISOString(),
+      };
+      saveStore(store);
+      return redirect(res, "/app", { "Set-Cookie": makeSessionCookie(email) });
+    }
+
+    if (url.pathname === "/auth/disconnect-ms") {
+      const session = readSession(req);
+      if (session && store.users[session.email]) {
+        store.users[session.email].ms = null;
+        saveStore(store);
+      }
+      return redirect(res, "/app/connections");
     }
 
     if (url.pathname === "/auth/signout") {
@@ -1171,6 +1517,18 @@ const server = http.createServer(async (req, res) => {
       saveStore(store);
       return redirect(res, "/app/settings");
     }
+    if (url.pathname === "/api/settings/providers" && req.method === "POST") {
+      const body = await readBody(req);
+      user.providers = user.providers || {};
+      for (const svc of ["mail", "calendar", "files"]) {
+        const v = body.get("prov_" + svc);
+        if (v === "google" && googleConnected(user)) user.providers[svc] = "google";
+        if (v === "microsoft" && msConnected(user)) user.providers[svc] = "microsoft";
+      }
+      user.scan_cache = null;
+      saveStore(store);
+      return redirect(res, "/app/connections");
+    }
     if (url.pathname === "/api/ooo" && req.method === "POST") {
       const body = await readBody(req);
       user.ooo = {
@@ -1250,7 +1608,7 @@ const server = http.createServer(async (req, res) => {
       const text = (body.get("body") || "").trim();
       if (c && c.email && text) {
         try {
-          await sendGmailNew(store, user, c.email, c.note ? `About ${c.note}` : "Great to connect", text);
+          await mailSendNew(store, user, c.email, c.note ? `About ${c.note}` : "Great to connect", text);
           c.is_new = false;
           c.contacted_at = new Date().toISOString();
           saveStore(store);
@@ -1281,13 +1639,13 @@ const server = http.createServer(async (req, res) => {
       if (title && /^\d{4}-\d{2}-\d{2}$/.test(date)) {
         try {
           const [yy, ym, yd] = date.split("-").map(Number);
-          const dayEvents = await eventsOnDay(store, user, { year: yy, month: ym - 1, day: yd }).catch(() => []);
+          const dayEvents = await calEventsOnDay(store, user, { year: yy, month: ym - 1, day: yd }).catch(() => []);
           const words = titleWords(title);
           for (const ev of dayEvents) {
             if ((ev.description || "").includes(DETAIL_MARKER)) continue;
-            if (summaryMatches(ev.summary, words)) await deleteCalendarEvent(store, user, ev.id).catch(() => {});
+            if (summaryMatches(ev.summary, words)) await calDelete(store, user, ev.id).catch(() => {});
           }
-          await addCalendarEvent(store, user, { title, date, time });
+          await calAdd(store, user, { title, date, time });
           const cand = (user.candidates || []).find((c) => c.id === cid);
           if (cand) { cand.status = "added"; saveStore(store); }
         } catch {
@@ -1303,7 +1661,7 @@ const server = http.createServer(async (req, res) => {
       const time = (body.get("time") || "").trim();
       const endTime = (body.get("end_time") || "").trim();
       if (title && /^\d{4}-\d{2}-\d{2}$/.test(date)) {
-        await addCalendarEvent(store, user, { title, date, time: time || undefined, endTime: endTime || undefined }).catch(() => {});
+        await calAdd(store, user, { title, date, time: time || undefined, endTime: endTime || undefined }).catch(() => {});
         user.scan_cache = null;
         saveStore(store);
       }
@@ -1340,7 +1698,7 @@ const server = http.createServer(async (req, res) => {
       if (!user.suggestions) user.suggestions = {};
       if (mid) {
         try {
-          const msg = await getFullMessage(store, user, mid);
+          const msg = await mailFull(store, user, mid);
           const s = await aiSuggestReply(user, msg);
           user.suggestions[mid] = { action: s.action, draft: s.draft, at: new Date().toISOString() };
         } catch (e) {
@@ -1357,13 +1715,13 @@ const server = http.createServer(async (req, res) => {
       const backFlow = body.get("back") === "flow";
       if (mid && text) {
         try {
-          const msg = await getFullMessage(store, user, mid);
-          await sendGmailReply(store, user, msg, text);
+          const msg = await mailFull(store, user, mid);
+          await mailReply(store, user, msg, text);
           if (user.suggestions) delete user.suggestions[mid];
           if (backFlow) {
             if (!user.flow_done) user.flow_done = [];
             if (!user.flow_done.includes(mid)) user.flow_done.push(mid);
-            await markRead(store, user, mid).catch(() => {});
+            await mailMarkRead(store, user, mid).catch(() => {});
           }
           saveStore(store);
         } catch {
@@ -1384,13 +1742,13 @@ const server = http.createServer(async (req, res) => {
       const text = (body.get("body") || "").trim();
       if (mid && text) {
         try {
-          const msg = await getFullMessage(store, user, mid);
-          await sendGmailReply(store, user, msg, text);
+          const msg = await mailFull(store, user, mid);
+          await mailReply(store, user, msg, text);
           if (!user.flow_done) user.flow_done = [];
           if (!user.flow_done.includes(mid)) user.flow_done.push(mid);
           if (user.suggestions) delete user.suggestions[mid];
           user.scan_cache = null;
-          await markRead(store, user, mid).catch(() => {});
+          await mailMarkRead(store, user, mid).catch(() => {});
           saveStore(store);
         } catch {}
       }
@@ -1421,7 +1779,7 @@ const server = http.createServer(async (req, res) => {
         if (user.flow_done.length > 200) user.flow_done = user.flow_done.slice(-200);
         removeSnooze(user, mid);
         saveStore(store);
-        markRead(store, user, mid).catch(() => {});
+        mailMarkRead(store, user, mid).catch(() => {});
       }
       return redirect(res, "/app/emails");
     }
@@ -1435,7 +1793,7 @@ const server = http.createServer(async (req, res) => {
         removeSnooze(user, mid);
         if (user.suggestions) delete user.suggestions[mid];
         saveStore(store);
-        await markRead(store, user, mid).catch(() => {});
+        await mailMarkRead(store, user, mid).catch(() => {});
       }
       return redirect(res, "/app/flow");
     }
@@ -1461,8 +1819,8 @@ const server = http.createServer(async (req, res) => {
           if (cache && Date.now() - cache.at < 180000 && Array.isArray(cache.emails)) {
             events = cache.events || []; emails = cache.emails; candidates = cache.candidates || [];
           } else {
-            [events, emails] = await Promise.all([todayEvents(store, user), inboxHighlights(store, user)]);
-            candidates = await emailEventCandidates(store, user).catch(() => []);
+            [events, emails] = await Promise.all([calToday(store, user), mailHighlights(store, user)]);
+            candidates = providerFor(user, "mail") === "google" ? await emailEventCandidates(store, user).catch(() => []) : [];
             user.scan_cache = { at: Date.now(), events, emails, candidates };
             saveStore(store);
           }
@@ -1516,7 +1874,7 @@ const server = http.createServer(async (req, res) => {
         <p class="row"><a class="back" href="/app">&larr; Home</a><a class="brandrow" href="/app"><img src="/logo.webp" alt="">Agent Assistant</a></p>
         <h1>${title}</h1>`;
       const quotaHit = /quota|rate_limit|rate limit|429/i.test(dataError);
-      const errCard = dataError ? `<div class="card"><strong>${quotaHit ? "Google needs a breather." : "Could not load Google data."}</strong><br><span class="muted">${quotaHit ? "Google is asking the app to slow down for a minute. Your mail is fine, wait a moment and refresh. No need to sign in again." : esc(dataError.slice(0, 300))}</span></div>` : "";
+      const errCard = dataError ? `<div class="card"><strong>${quotaHit ? "Google needs a breather." : "Could not load your data."}</strong><br><span class="muted">${quotaHit ? "Google is asking the app to slow down for a minute. Your mail is fine, wait a moment and refresh. No need to sign in again." : esc(dataError.slice(0, 300))}</span></div>` : "";
 
       if (url.pathname === "/app") {
         const badge = (n) => (n > 0 ? `<span class="badge">${n}</span>` : "");
@@ -1541,8 +1899,8 @@ const server = http.createServer(async (req, res) => {
           <a class="tile" href="/app/emails">${badge(candidates.length)}<div class="tic">📧</div><div class="tname">Emails</div><div class="tsub">${candidates.length ? `${candidates.length} waiting on your answer` : "Invites and scheduling offers"}</div></a>
           <a class="tile" href="/app/calendar">${badge(eventsLeft.length)}<div class="tic">📅</div><div class="tname">Calendar</div><div class="tsub">${events.length === 0 ? "No events today" : eventsLeft.length ? `${eventsLeft.length} event${eventsLeft.length === 1 ? "" : "s"} left today` : "All done today"}</div></a>
           <a class="tile" href="/app/leads">${badge(newLeadsList.length + dueNow.length)}<div class="tic">🎯</div><div class="tname">Leads</div><div class="tsub">${newLeadsList.length ? `${newLeadsList.length} new lead${newLeadsList.length === 1 ? "" : "s"}` : dueNow.length ? `${dueNow.length} due now · ${open.length} open` : `${open.length} open`}</div></a>
-          <a class="tile" href="/app/connections"><div class="tic">🔗</div><div class="tname">Connections</div><div class="tsub">${user.ai_key ? "Google and AI connected" : "Google connected"}</div></a>
-          <a class="tile" href="/app/files"><div class="tic">📁</div><div class="tname">Files</div><div class="tsub">Your Google Drive</div></a>
+          <a class="tile" href="/app/connections"><div class="tic">🔗</div><div class="tname">Connections</div><div class="tsub">${esc([googleConnected(user) ? "Google" : "", msConnected(user) ? "Microsoft" : ""].filter(Boolean).join(" and ") || "Nothing")} connected${user.ai_key ? " · AI too" : ""}</div></a>
+          <a class="tile" href="/app/files"><div class="tic">📁</div><div class="tname">Files</div><div class="tsub">Your ${providerFor(user, "files") === "microsoft" ? "OneDrive" : "Google Drive"}</div></a>
           <a class="tile" href="https://agent.showingtime.com" target="_blank" rel="noopener"><div class="stlogo">Showing<span>Time</span></div><div class="tname">Schedule a showing</div><div class="tsub">Opens ShowingTime in a new tab</div></a>
           <a class="tile wide" href="sms:"><div class="tic">💬</div><div class="tname">Text messages</div><div class="tsub">Opens your messaging app</div></a>
           <a class="tile wide" href="/app/settings"><div class="tic">⚙️</div><div class="tname">Settings</div><div class="tsub">Notifications, replies, out of office</div></a>
@@ -1603,7 +1961,7 @@ const server = http.createServer(async (req, res) => {
         const cm = mParam ? Number(mParam[2]) : Number(todayKey.slice(5, 7));
         const selDay = /^(\d{4})-(\d{2})-(\d{2})$/.test(url.searchParams.get("d") || "") ? url.searchParams.get("d") : todayKey;
         let byDay = {}, calError = "";
-        try { byDay = await monthEvents(store, user, cy, cm); } catch (e) { calError = /quota|rate_limit|rate limit|429/i.test(String(e.message || e)) ? "Google is asking the app to slow down, so the month view could not load. Try again in a minute." : "The month view could not load."; }
+        try { byDay = await calMonth(store, user, cy, cm); } catch (e) { calError = /quota|rate_limit|rate limit|429/i.test(String(e.message || e)) ? "Your calendar is asking the app to slow down, so the month view could not load. Try again in a minute." : "The month view could not load."; }
         const monthName = new Date(Date.UTC(cy, cm - 1, 1)).toLocaleDateString("en-US", { month: "long", year: "numeric", timeZone: "UTC" });
         const pmD = new Date(Date.UTC(cy, cm - 2, 1)); const nmD = new Date(Date.UTC(cy, cm, 1));
         const pKey = `${pmD.getUTCFullYear()}-${String(pmD.getUTCMonth() + 1).padStart(2, "0")}`;
@@ -1800,7 +2158,7 @@ const server = http.createServer(async (req, res) => {
         <h2>Out of office</h2>
         <div class="card"><strong>Status:</strong> ${esc(oooState)}<br><span class="muted">Set your dates, hours, and the reply message.</span><br><a href="/app/ooo">Open out of office</a></div>
         <h2>Account</h2>
-        <div class="card"><a href="/app/connections">Connections, Google and AI key</a><br><a href="/auth/signout">Sign out</a></div>
+        <div class="card"><a href="/app/connections">Connections, accounts and AI key</a><br><a href="/auth/signout">Sign out</a></div>
       `));
       }
 
@@ -1834,23 +2192,23 @@ const server = http.createServer(async (req, res) => {
       if (url.pathname === "/app/files") {
         const q = (url.searchParams.get("q") || "").trim();
         let files = [], driveError = "";
-        try { files = await driveFiles(store, user, q); } catch (e) { driveError = String(e.message || e); }
+        try { files = await filesList(store, user, q); } catch (e) { driveError = String(e.message || e); }
         const kindOf = (mt) => mt === "application/vnd.google-apps.folder" ? "Folder" : mt === "application/vnd.google-apps.document" ? "Google Doc" : mt === "application/vnd.google-apps.spreadsheet" ? "Google Sheet" : mt === "application/vnd.google-apps.presentation" ? "Google Slides" : mt === "application/pdf" ? "PDF" : (mt || "").startsWith("image/") ? "Image" : "File";
         const fmtDay = (iso) => (iso ? new Date(iso).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric", timeZone: DEFAULT_TZ }) : "");
         return sendHtml(res, 200, page("Files", `
         ${head("Files")}
         <form method="get" action="/app/files">
-          <input type="text" name="q" placeholder="Search your Drive by file name" value="${esc(q)}">
+          <input type="text" name="q" placeholder="Search your files by name" value="${esc(q)}">
           <button class="btn primary" type="submit">Search</button>
         </form>
         <h2>${q ? `Results for "${esc(q)}"` : "Recent files"}</h2>
-        ${driveError ? `<div class="card"><strong>Could not load Drive files.</strong><br><span class="muted">${esc(driveError)}</span><br><span class="muted">If Drive access was just added, sign out and back in so Google grants it.</span></div>` : files.length ? files.map((f) => `<div class="card"><strong>${esc(f.name)}</strong><br><span class="muted">${esc(kindOf(f.mimeType))} · ${esc(fmtDay(f.modifiedTime))}</span><br><a href="${esc(f.webViewLink || "#")}" target="_blank" rel="noopener">Open in Drive</a></div>`).join("") : `<p class="muted">No files found.</p>`}
+        ${driveError ? `<div class="card"><strong>Could not load your files.</strong><br><span class="muted">${esc(driveError)}</span><br><span class="muted">If access was just added, sign out and back in so it is granted.</span></div>` : files.length ? files.map((f) => `<div class="card"><strong>${esc(f.name)}</strong><br><span class="muted">${esc(kindOf(f.mimeType))} · ${esc(fmtDay(f.modifiedTime))}</span><br><a href="${esc(f.webViewLink || "#")}" target="_blank" rel="noopener">Open file</a></div>`).join("") : `<p class="muted">No files found.</p>`}
       `));
       }
 
       if (url.pathname === "/app/flow") {
         let unread = [], flowError = "";
-        try { unread = await unreadMessages(store, user); } catch (e) { flowError = String(e.message || e); }
+        try { unread = await mailUnread(store, user); } catch (e) { flowError = String(e.message || e); }
         const skips = activeSnoozes(user);
         const skipIds = new Set(skips.map((s) => s.id));
         const doneIds = user.flow_done || [];
@@ -1866,7 +2224,7 @@ const server = http.createServer(async (req, res) => {
         } else {
           const cur = queue[0];
           let full = null;
-          try { full = await getFullMessage(store, user, cur.id); } catch {}
+          try { full = await mailFull(store, user, cur.id); } catch {}
           let sumText = (user.summaries || {})[cur.id] || "";
           if (!sumText && user.ai_key && full && full.body && full.body.length > 600) {
             try {
@@ -1909,13 +2267,15 @@ const server = http.createServer(async (req, res) => {
       if (url.pathname === "/app/connections") {
         return sendHtml(res, 200, page("Connections", `
         ${head("Connections")}
-        <div class="card"><strong>Google:</strong> connected as ${esc(user.email)}<br><span class="muted">Calendar and Gmail. The app never sees your Google password. Disconnecting also revokes access at Google.</span></div>
+        <div class="card"><strong>Google:</strong> ${googleConnected(user) ? `connected as ${esc(user.google_email || user.email)}<br><span class="muted">Gmail, Google Calendar, and Drive. The app never sees your Google password.</span>` : `not connected.<br><span class="muted">Connect Google to use Gmail, Google Calendar, and Drive here, whatever you signed in with.</span><br><a class="btn" href="/connect/google">Connect Google</a>`}</div>
+        <div class="card"><strong>Microsoft:</strong> ${msConnected(user) ? `connected as ${esc(user.ms.email)}<br><span class="muted">Outlook mail, Outlook calendar, and OneDrive. The app never sees your Microsoft password.</span><br><a class="btn" href="/auth/disconnect-ms">Disconnect Microsoft</a>` : MS_CLIENT_ID ? `not connected.<br><span class="muted">Connect Microsoft to use Outlook mail, Outlook calendar, and OneDrive here, whatever you signed in with.</span><br><a class="btn" href="/auth/microsoft">Connect Microsoft</a>` : `<span class="muted">not switched on for this app yet.</span>`}</div>
+        ${googleConnected(user) && msConnected(user) ? `<div class="card"><strong>Which one should the app use?</strong><br><span class="muted">Both are connected. Pick which provider each part of the app reads from.</span><form method="post" action="/api/settings/providers"><label class="muted">Email</label><select name="prov_mail"><option value="google"${providerFor(user, "mail") === "google" ? " selected" : ""}>Google (Gmail)</option><option value="microsoft"${providerFor(user, "mail") === "microsoft" ? " selected" : ""}>Microsoft (Outlook)</option></select><label class="muted">Calendar</label><select name="prov_calendar"><option value="google"${providerFor(user, "calendar") === "google" ? " selected" : ""}>Google Calendar</option><option value="microsoft"${providerFor(user, "calendar") === "microsoft" ? " selected" : ""}>Microsoft (Outlook)</option></select><label class="muted">Files</label><select name="prov_files"><option value="google"${providerFor(user, "files") === "google" ? " selected" : ""}>Google Drive</option><option value="microsoft"${providerFor(user, "files") === "microsoft" ? " selected" : ""}>Microsoft (OneDrive)</option></select><br><button class="btn primary" type="submit">Save choices</button></form></div>` : ""}
         <div class="card"><strong>AI suggested replies:</strong> ${user.ai_key
           ? `connected, key ending in ${esc(user.ai_key_hint)}. Your drafts run on your own AI account, so the AI provider bills you directly, usually a fraction of a cent per draft.<br><form class="inline" method="post" action="/api/ai/key"><input type="hidden" name="remove" value="1"><button class="btn" type="submit">Remove key</button></form>`
           : `not connected. The AI features, suggested replies and email summaries, run on your own Claude account, and an API key is what connects it. Signing in to Claude with Google is not enough by itself.<br><span class="muted">1. Open the Claude console and sign in.<br>2. Under Billing, add a payment method and a small credit.<br>3. Under Settings, API Keys, create a key and copy it.<br>4. Paste it here.</span><br><a class="btn" href="https://console.anthropic.com/settings/keys" target="_blank" rel="noopener">Open the Claude console</a><form method="post" action="/api/ai/key"><input type="password" name="key" placeholder="Paste your API key (sk-ant-...)" autocomplete="off"><button class="btn primary" type="submit">Connect Claude</button></form>`}
         </div>
-        <div class="card"><strong>FollowUpBoss, Facebook, Zillow, Realtor.com:</strong> <span class="muted">not connected in this version. Zillow and Realtor.com leads arrive through the Gmail connection as email alerts.</span></div>
-        <p><a href="/auth/signout">Sign out</a> · <a href="/auth/disconnect">Disconnect this Google account</a></p>
+        <div class="card"><strong>FollowUpBoss, Facebook, Zillow, Realtor.com:</strong> <span class="muted">not connected in this version. Zillow and Realtor.com leads arrive through your email connection as alerts.</span></div>
+        <p><a href="/auth/signout">Sign out</a> · <a href="/auth/disconnect">Remove this account</a></p>
       `));
       }
     }
