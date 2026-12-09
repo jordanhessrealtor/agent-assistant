@@ -262,7 +262,7 @@ const server = http.createServer(async (req, res) => {
     // everything below needs a signed-in user
     const session = readSession(req);
     const user = session ? store.users[session.email] : null;
-    if (!user) return redirect(res, ");
+    if (!user) return redirect(res, "/");
 
     if (url.pathname === "/api/followups" && req.method === "POST") {
       const body = await readBody(req);
