@@ -1092,7 +1092,7 @@ const server = http.createServer(async (req, res) => {
       return redirect(res, "/app/flow");
     }
 
-    const appPaths = ["/app", "/app/emails", "/app/calendar", "/app/leads", "/app/connections", "/app/flow", "/app/files", "/app/settings", "/app/ooo"];
+    const appPaths = ["/app", "/app/emails", "/app/calendar", "/app/leads", "/app/connections", "/app/flow", "/app/files", "/app/settings", "/app/ooo", "/app/notifications"];
     if (appPaths.includes(url.pathname)) {
       const needsData = url.pathname !== "/app/leads" && url.pathname !== "/app/connections" && url.pathname !== "/app/flow" && url.pathname !== "/app/files" && url.pathname !== "/app/settings" && url.pathname !== "/app/ooo";
       let events = [], emails = [], candidates = [], dataError = "";
@@ -1130,25 +1130,25 @@ const server = http.createServer(async (req, res) => {
         return ad - bd;
       });
       const autoAdded = (user.candidates || []).filter((c) => c.status === "auto_added").slice(-5).reverse();
+      const notes = [];
+      for (const f of dueNow) {
+        notes.push({ href: "/app/leads", title: `Follow-up due: ${f.text}`, sub: `${dueLabel(f)}${f.note ? ` · ${f.note}` : ""}` });
+      }
+      for (const c of candidates) {
+        notes.push({ href: `/app/emails#cand-${esc(c.id)}`, title: `Email from ${senderName(c.from)}, add to calendar?`, sub: `${plain(c.title)} · ${c.label}` });
+      }
+      for (const c of autoAdded) {
+        notes.push({ href: "/app/calendar", title: plain(c.title), sub: `${c.label} · ${c.note || "Added to your calendar."}` });
+      }
+      for (const m of emails.filter((e) => e.unread && !AUTOMATED_FROM.test(e.from)).slice(0, 10)) {
+        notes.push({ href: `/app/emails#mail-${esc(m.id)}`, title: `New email from ${senderName(m.from)}`, sub: m.subject });
+      }
       const head = (title) => `
         <p><a class="back" href="/app">&larr; Home</a></p>
         <h1>${title}</h1>`;
       const errCard = dataError ? `<div class="card"><strong>Could not load Google data.</strong><br><span class="muted">${esc(dataError)}</span><br><span class="muted">If this keeps happening, disconnect and sign in again so Google renews access.</span></div>` : "";
 
       if (url.pathname === "/app") {
-        const notes = [];
-        for (const f of dueNow.slice(0, 3)) {
-          notes.push({ href: "/app/leads", title: `Follow-up due: ${f.text}`, sub: `${dueLabel(f)}${f.note ? ` · ${f.note}` : ""}` });
-        }
-        for (const c of candidates) {
-          notes.push({ href: `/app/emails#cand-${esc(c.id)}`, title: `Email from ${senderName(c.from)}, add to calendar?`, sub: `${plain(c.title)} · ${c.label}` });
-        }
-        for (const c of autoAdded.slice(0, 3)) {
-          notes.push({ href: "/app/calendar", title: plain(c.title), sub: `${c.label} · ${c.note || "Added to your calendar."}` });
-        }
-        for (const m of emails.filter((e) => e.unread && !AUTOMATED_FROM.test(e.from)).slice(0, 3)) {
-          notes.push({ href: `/app/emails#mail-${esc(m.id)}`, title: `New email from ${senderName(m.from)}`, sub: m.subject });
-        }
         const badge = (n) => (n > 0 ? `<span class="badge">${n}</span>` : "");
         return sendHtml(res, 200, page("Today", `
         <p class="eyebrow">Agent Assistant</p>
@@ -1156,6 +1156,7 @@ const server = http.createServer(async (req, res) => {
         <p class="muted">Signed in as ${esc(user.name || user.email)}. <a href="/auth/signout">Sign out</a></p>
         ${errCard}
         ${notes.length ? `<a class="banner" href="${notes[0].href}"><span class="btitle">${esc(notes[0].title)}</span><br><span class="muted">${esc(notes[0].sub)}</span>${notes.length > 1 ? `<br><span class="muted">+${notes.length - 1} more waiting</span>` : ""}</a>` : `<div class="banner allclear"><span class="btitle">All caught up</span><br><span class="muted">Nothing needs you right now.</span></div>`}
+        <p><a class="btn ${notes.length ? "primary" : ""}" href="/app/notifications">🔔 Notifications${notes.length ? ` · ${notes.length} waiting` : ""}</a></p>
         <div class="tiles">
           <a class="tile" href="/app/emails">${badge(candidates.length)}<div class="tic">📧</div><div class="tname">Emails</div><div class="tsub">${candidates.length ? `${candidates.length} waiting on your answer` : "Invites and scheduling offers"}</div></a>
           <a class="tile" href="/app/calendar">${badge(events.length)}<div class="tic">📅</div><div class="tname">Calendar</div><div class="tsub">${events.length} event${events.length === 1 ? "" : "s"} today</div></a>
@@ -1167,6 +1168,14 @@ const server = http.createServer(async (req, res) => {
           <a class="tile wide" href="https://agent.showingtime.com" target="_blank" rel="noopener"><div class="stlogo">Showing<span>Time</span></div><div class="tname">Schedule a showing</div><div class="tsub">Opens ShowingTime in a new tab</div></a>
         </div>
         <div class="card"><strong>🔔 Notifications and settings</strong><br><span class="muted">Turn on device notifications, choose what buzzes you, and set up your out of office reply.</span><br><a href="/app/settings">Open Settings</a></div>
+      `));
+      }
+
+      if (url.pathname === "/app/notifications") {
+        return sendHtml(res, 200, page("Notifications", `
+        ${head("Notifications")}
+        ${errCard}
+        ${notes.length ? notes.map((n) => `<a class="note" href="${n.href}"><span class="ntitle">${esc(n.title)}</span><br><span class="muted">${esc(n.sub)}</span></a>`).join("") : `<p class="muted">Nothing needs you right now.</p>`}
       `));
       }
 
