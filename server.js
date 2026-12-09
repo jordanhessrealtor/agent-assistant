@@ -1199,7 +1199,7 @@ const server = http.createServer(async (req, res) => {
           <form class="inline" method="post" action="/api/calendar/add"><input type="hidden" name="cid" value="${esc(c.id)}"><input type="hidden" name="title" value="${esc(c.title)}"><input type="hidden" name="date" value="${esc(c.date)}"><input type="hidden" name="time" value="${esc(c.time)}"><button class="btn primary" type="submit">Add to calendar</button></form>
           <form class="inline" method="post" action="/api/calendar/dismiss"><input type="hidden" name="cid" value="${esc(c.id)}"><button class="btn" type="submit">No</button></form></div>`).join("")}` : `<p class="muted">Nothing waiting on your answer.</p>`}
         <h2>Email checks</h2>
-        ${!user.ai_key ? `<div class="card"><strong>Want suggested replies?</strong><br><span class="muted">Add your AI key once and every email here gets a draft reply with a suggested next move.</span><br><a href="/app/connections">Add your AI key</a></div>` : ""}
+        ${!user.ai_key ? `<div class="card"><strong>Suggested replies and email summaries need Claude.</strong><br><span class="muted">Connect your Claude account with an API key and both switch on.</span><br><a href="/app/connections">Set it up on Connections</a></div>` : ""}
         ${emails.length ? emails.map((m) => {
           const s = (user.suggestions || {})[m.id];
           const suggestUi = user.ai_key
@@ -1390,7 +1390,7 @@ const server = http.createServer(async (req, res) => {
           const s = (user.suggestions || {})[cur.id];
           const suggestUi = user.ai_key
             ? `<form class="inline" method="post" action="/api/ai/suggest"><input type="hidden" name="mid" value="${esc(cur.id)}"><input type="hidden" name="back" value="flow"><button class="btn" type="submit">Suggest a reply</button></form>`
-            : `<a href="/app/connections">Add your AI key to get suggested replies</a>`;
+            : `<a href="/app/connections">Connect Claude on the Connections page to get suggested replies and summaries</a>`;
           const card = !s ? "" : s.error
             ? `<div class="card"><strong>Suggested reply did not work.</strong><br><span class="muted">${esc(s.error)}</span></div>`
             : `<div class="card">${s.action ? `<strong>Suggested move:</strong> ${esc(s.action)}<br>` : ""}<form method="post" action="/api/ai/send"><input type="hidden" name="mid" value="${esc(cur.id)}"><input type="hidden" name="back" value="flow"><textarea name="body" rows="7">${esc(s.draft)}</textarea><button class="btn primary" type="submit">Send reply and next</button></form><form class="inline" method="post" action="/api/ai/dismiss"><input type="hidden" name="mid" value="${esc(cur.id)}"><button class="btn" type="submit">Dismiss draft</button></form></div>`;
@@ -1416,7 +1416,7 @@ const server = http.createServer(async (req, res) => {
         <div class="card"><strong>Google:</strong> connected as ${esc(user.email)}<br><span class="muted">Calendar and Gmail. The app never sees your Google password. Disconnecting also revokes access at Google.</span></div>
         <div class="card"><strong>AI suggested replies:</strong> ${user.ai_key
           ? `connected, key ending in ${esc(user.ai_key_hint)}. Your drafts run on your own AI account, so the AI provider bills you directly, usually a fraction of a cent per draft.<br><form class="inline" method="post" action="/api/ai/key"><input type="hidden" name="remove" value="1"><button class="btn" type="submit">Remove key</button></form>`
-          : `not connected. Paste your own Anthropic API key and the Emails page will draft replies for you, with a suggested next move on each one. You pay the AI provider directly for your own drafts, usually a fraction of a cent each. Get a key at console.anthropic.com.<br><form method="post" action="/api/ai/key"><input type="password" name="key" placeholder="sk-ant-..." autocomplete="off"><button class="btn primary" type="submit">Save key</button></form>`}
+          : `not connected. The AI features, suggested replies and email summaries, run on your own Claude account, and an API key is what connects it. Signing in to Claude with Google is not enough by itself.<br><span class="muted">1. Open the Claude console and sign in.<br>2. Under Billing, add a payment method and a small credit.<br>3. Under Settings, API Keys, create a key and copy it.<br>4. Paste it here.</span><br><a class="btn" href="https://console.anthropic.com/settings/keys" target="_blank" rel="noopener">Open the Claude console</a><form method="post" action="/api/ai/key"><input type="password" name="key" placeholder="Paste your API key (sk-ant-...)" autocomplete="off"><button class="btn primary" type="submit">Connect Claude</button></form>`}
         </div>
         <div class="card"><strong>FollowUpBoss, Facebook, Zillow, Realtor.com:</strong> <span class="muted">not connected in this version. Zillow and Realtor.com leads arrive through the Gmail connection as email alerts.</span></div>
         <p><a href="/auth/signout">Sign out</a> · <a href="/auth/disconnect">Disconnect this Google account</a></p>
