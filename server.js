@@ -26,6 +26,7 @@ const SCOPES = [
   "https://www.googleapis.com/auth/calendar.events",
   "https://www.googleapis.com/auth/gmail.readonly",
   "https://www.googleapis.com/auth/gmail.send",
+  "https://www.googleapis.com/auth/drive.readonly",
 ];
 
 // ---------- tiny JSON store ----------
@@ -109,7 +110,7 @@ function page(title, body) {
   .stlogo span { color: #57b6e5; }
   .back { text-decoration: none; font-size: 0.95rem; }
   ul { padding-left: 1.1em; } li { margin: 0.35em 0; }
-  input[type=email], input[type=text], input[type=password], textarea { width: 100%; padding: 10px; border-radius: 8px; border: 1px solid rgba(127,127,127,0.5); box-sizing: border-box; font: inherit; }
+  input[type=email], input[type=text], input[type=password], input[type=datetime-local], textarea { width: 100%; padding: 10px; border-radius: 8px; border: 1px solid rgba(127,127,127,0.5); box-sizing: border-box; font: inherit; margin: 4px 0; }
   textarea { margin: 8px 0; }
   form.inline { display: flex; gap: 8px; } form.inline input { flex: 1; }
   .row { display: flex; justify-content: space-between; gap: 12px; align-items: baseline; }
@@ -258,6 +259,134 @@ async function unreadMessages(store, user) {
 
 async function markRead(store, user, id) {
   return googlePost(store, user, `https://gmail.googleapis.com/gmail/v1/users/me/messages/${id}/modify`, { removeLabelIds: ["UNREAD"] });
+}
+
+async function driveFiles(store, user, q) {
+  const params = new URLSearchParams({
+    pageSize: "20",
+    orderBy: "modifiedTime desc",
+    fields: "files(id,name,mimeType,modifiedTime,webViewLink)",
+    q: q ? `name contains '${q.replace(/'/g, "\\'")}' and trashed = false` : "trashed = false",
+  });
+  const data = await googleGet(store, user, `https://www.googleapis.com/drive/v3/files?${params}`);
+  return data.files || [];
+}
+
+// ---- Web push (device notifications) ----
+// The app generates and keeps its own VAPID key pair in the data store, so
+// no key ever travels through chat, code, or a dashboard. Sending uses the
+// standard Web Push protocol (RFC 8291) with Node's built-in crypto only.
+const SW_CODE = `
+self.addEventListener('push', (event) => {
+  var data = { title: 'Agent Assistant', body: '', url: '/app' };
+  try { var j = event.data.json(); for (var k in j) data[k] = j[k]; } catch (e) {}
+  event.waitUntil(self.registration.showNotification(data.title, { body: data.body, data: { url: data.url } }));
+});
+self.addEventListener('notificationclick', (event) => {
+  event.notification.close();
+  var url = (event.notification.data && event.notification.data.url) || '/app';
+  event.waitUntil(clients.matchAll({ type: 'window', includeUncontrolled: true }).then(function(list) {
+    for (var i = 0; i < list.length; i++) {
+      if (list[i].url.indexOf('/app') !== -1) { list[i].focus(); return list[i].navigate(url); }
+    }
+    return clients.openWindow(url);
+  }));
+});
+`;
+
+function ensureVapid(store) {
+  if (store.vapid && store.vapid.pub && store.vapid.priv) return store.vapid;
+  const pair = crypto.generateKeyPairSync("ec", { namedCurve: "P-256" });
+  const jwk = pair.publicKey.export({ format: "jwk" });
+  const pub = Buffer.concat([Buffer.from([4]), Buffer.from(jwk.x, "base64url"), Buffer.from(jwk.y, "base64url")]).toString("base64url");
+  const priv = pair.privateKey.export({ format: "pem", type: "pkcs8" });
+  store.vapid = { pub, priv };
+  saveStore(store);
+  return store.vapid;
+}
+
+function vapidJwt(vapid, audience) {
+  const header = Buffer.from(JSON.stringify({ typ: "JWT", alg: "ES256" })).toString("base64url");
+  const payload = Buffer.from(JSON.stringify({ aud: audience, exp: Math.floor(Date.now() / 1000) + 12 * 3600, sub: "mailto:jordanhess.realtor@gmail.com" })).toString("base64url");
+  const input = `${header}.${payload}`;
+  const sig = crypto.sign("sha256", Buffer.from(input), { key: vapid.priv, dsaEncoding: "ieee-p1363" });
+  return `${input}.${sig.toString("base64url")}`;
+}
+
+async function webPushSend(store, sub, payloadObj) {
+  const vapid = ensureVapid(store);
+  const uaPublic = Buffer.from(sub.keys.p256dh, "base64url");
+  const authSecret = Buffer.from(sub.keys.auth, "base64url");
+  const ecdh = crypto.createECDH("prime256v1");
+  ecdh.generateKeys();
+  const asPublic = ecdh.getPublicKey();
+  const shared = ecdh.computeSecret(uaPublic);
+  const ikm = Buffer.from(crypto.hkdfSync("sha256", shared, authSecret, Buffer.concat([Buffer.from("WebPush: info\0", "utf8"), uaPublic, asPublic]), 32));
+  const salt = crypto.randomBytes(16);
+  const cek = Buffer.from(crypto.hkdfSync("sha256", ikm, salt, Buffer.from("Content-Encoding: aes128gcm\0", "utf8"), 16));
+  const nonce = Buffer.from(crypto.hkdfSync("sha256", ikm, salt, Buffer.from("Content-Encoding: nonce\0", "utf8"), 12));
+  const plainBody = Buffer.concat([Buffer.from(JSON.stringify(payloadObj), "utf8"), Buffer.from([2])]);
+  const cipher = crypto.createCipheriv("aes-128-gcm", cek, nonce);
+  const encrypted = Buffer.concat([cipher.update(plainBody), cipher.final(), cipher.getAuthTag()]);
+  const rs = Buffer.alloc(4);
+  rs.writeUInt32BE(4096);
+  const record = Buffer.concat([salt, rs, Buffer.from([asPublic.length]), asPublic, encrypted]);
+  const endpoint = new URL(sub.endpoint);
+  const jwt = vapidJwt(vapid, endpoint.origin);
+  const r = await fetch(sub.endpoint, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/octet-stream",
+      "Content-Encoding": "aes128gcm",
+      TTL: "86400",
+      Authorization: `vapid t=${jwt}, k=${vapid.pub}`,
+    },
+    body: record,
+    signal: AbortSignal.timeout(10000),
+  });
+  return r.status;
+}
+
+// Runs when the checker pings the app: refreshes each user's email scan,
+// then pushes anything newly due or newly detected to their devices.
+// Self-rate-limited and every push is recorded, so nothing sends twice.
+async function runPushCheck(store) {
+  const now = Date.now();
+  if (store.last_push_check && now - new Date(store.last_push_check).getTime() < 10 * 60 * 1000) return "too soon";
+  store.last_push_check = new Date(now).toISOString();
+  for (const user of Object.values(store.users || {})) {
+    if (!user.refresh_token) continue;
+    user.push_subs = user.push_subs || [];
+    user.notified_followups = user.notified_followups || {};
+    user.notified_candidates = user.notified_candidates || {};
+    try { await emailEventCandidates(store, user); } catch {}
+    const send = async (payload) => {
+      for (const sub of [...user.push_subs]) {
+        const status = await webPushSend(store, sub, payload).catch(() => 0);
+        if (status === 404 || status === 410) user.push_subs = user.push_subs.filter((s) => s.endpoint !== sub.endpoint);
+      }
+    };
+    const hasSubs = user.push_subs.length > 0;
+    for (const f of user.followups || []) {
+      if (f.done || !f.due || user.notified_followups[f.id]) continue;
+      if (new Date(f.due).getTime() <= now) {
+        if (hasSubs) await send({ title: "Follow-up due", body: f.text + (f.note ? ` · ${f.note}` : ""), url: "/app/leads" });
+        user.notified_followups[f.id] = new Date(now).toISOString();
+      }
+    }
+    for (const c of user.candidates || []) {
+      if (user.notified_candidates[c.id]) continue;
+      if (c.status === "pending") {
+        if (hasSubs) await send({ title: "Email needs your answer", body: `${plain(c.title)} · ${c.label}`, url: "/app/emails" });
+        user.notified_candidates[c.id] = new Date(now).toISOString();
+      } else if (c.status === "auto_added" && now - new Date(c.detected_at || 0).getTime() < 24 * 3600 * 1000) {
+        if (hasSubs) await send({ title: "Showing added to your calendar", body: plain(c.title), url: "/app/calendar" });
+        user.notified_candidates[c.id] = new Date(now).toISOString();
+      }
+    }
+  }
+  saveStore(store);
+  return "ok";
 }
 
 async function sendGmailReply(store, user, msg, bodyText) {  const toEmail = (msg.from.match(/<([^>]+)>/) || [])[1] || msg.from.trim();
@@ -599,6 +728,18 @@ async function emailEventCandidates(store, user) {
     .sort((a, b) => `${a.date}T${a.time || "99:99"}`.localeCompare(`${b.date}T${b.time || "99:99"}`))
     .slice(0, 10);
 }
+function tzOffsetMs(tz, date) {
+  const dtf = new Intl.DateTimeFormat("en-US", { timeZone: tz, hour12: false, year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit" });
+  const parts = Object.fromEntries(dtf.formatToParts(date).map((p) => [p.type, p.value]));
+  const asUTC = Date.UTC(+parts.year, +parts.month - 1, +parts.day, +parts.hour % 24, +parts.minute, +parts.second);
+  return asUTC - date.getTime();
+}
+function wallToInstant(tz, dateStr, timeStr) {
+  const guess = Date.parse(`${dateStr}T${timeStr}:00Z`);
+  const off = tzOffsetMs(tz, new Date(guess));
+  return new Date(guess - off).toISOString();
+}
+
 async function addCalendarEvent(store, user, { title, date, time, endTime, location, description }) {
   const event = time
     ? { summary: title, start: { dateTime: `${date}T${time}:00`, timeZone: DEFAULT_TZ }, end: { dateTime: `${date}T${time}:00`, timeZone: DEFAULT_TZ } }
@@ -673,6 +814,9 @@ const server = http.createServer(async (req, res) => {
         candidates: existing.candidates || [],
         suggestions: existing.suggestions || {},
         flow_skips: existing.flow_skips || [],
+        push_subs: existing.push_subs || [],
+        notified_followups: existing.notified_followups || {},
+        notified_candidates: existing.notified_candidates || {},
         ai_key: existing.ai_key || "",
         ai_key_hint: existing.ai_key_hint || "",
         linked_at: existing.linked_at || new Date().toISOString(),
@@ -698,16 +842,62 @@ const server = http.createServer(async (req, res) => {
       return redirect(res, "/", { "Set-Cookie": clearSessionCookie });
     }
 
+    if (url.pathname === "/sw.js") {
+      res.writeHead(200, { "Content-Type": "application/javascript", "Cache-Control": "no-cache" });
+      return res.end(SW_CODE);
+    }
+    if (url.pathname === "/api/push/vapid") {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      return res.end(JSON.stringify({ publicKey: ensureVapid(store).pub }));
+    }
+    if (url.pathname === "/api/push/check") {
+      const result = await runPushCheck(store).catch((e) => String(e.message || e));
+      res.writeHead(200, { "Content-Type": "application/json" });
+      return res.end(JSON.stringify({ result }));
+    }
+
     // everything below needs a signed-in user
     const session = readSession(req);
     const user = session ? store.users[session.email] : null;
     if (!user) return redirect(res, "/");
 
+    if (url.pathname === "/api/push/subscribe" && req.method === "POST") {
+      const chunks = [];
+      for await (const c of req) chunks.push(c);
+      try {
+        const sub = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+        if (sub && sub.endpoint && sub.keys && sub.keys.p256dh && sub.keys.auth) {
+          user.push_subs = user.push_subs || [];
+          if (!user.push_subs.some((s) => s.endpoint === sub.endpoint)) {
+            user.push_subs.push({ endpoint: sub.endpoint, keys: { p256dh: sub.keys.p256dh, auth: sub.keys.auth } });
+            saveStore(store);
+          }
+        }
+      } catch {}
+      res.writeHead(200, { "Content-Type": "application/json" });
+      return res.end(JSON.stringify({ ok: true }));
+    }
+    if (url.pathname === "/api/push/test" && req.method === "POST") {
+      let sent = 0;
+      for (const sub of [...(user.push_subs || [])]) {
+        const status = await webPushSend(store, sub, { title: "Agent Assistant", body: "Notifications are on. This is your test buzz.", url: "/app" }).catch(() => 0);
+        if (status === 404 || status === 410) user.push_subs = user.push_subs.filter((s) => s.endpoint !== sub.endpoint);
+        else if (status >= 200 && status < 300) sent++;
+      }
+      saveStore(store);
+      res.writeHead(200, { "Content-Type": "application/json" });
+      return res.end(JSON.stringify({ ok: true, sent }));
+    }
     if (url.pathname === "/api/followups" && req.method === "POST") {
       const body = await readBody(req);
       const text = (body.get("text") || "").trim();
+      const note = (body.get("note") || "").trim();
+      const dueRaw = (body.get("due") || "").trim();
+      let due = null;
+      const dm = dueRaw.match(/^(\d{4}-\d{2}-\d{2})T(\d{2}:\d{2})/);
+      if (dm) { try { due = wallToInstant(DEFAULT_TZ, dm[1], dm[2]); } catch { due = null; } }
       if (text) {
-        user.followups.push({ id: crypto.randomUUID(), text, done: false, created_at: new Date().toISOString() });
+        user.followups.push({ id: crypto.randomUUID(), text, note, due, done: false, created_at: new Date().toISOString() });
         saveStore(store);
       }
       return redirect(res, "/app/leads");
@@ -824,9 +1014,9 @@ const server = http.createServer(async (req, res) => {
       return redirect(res, "/app/flow");
     }
 
-    const appPaths = ["/app", "/app/emails", "/app/calendar", "/app/leads", "/app/connections", "/app/flow"];
+    const appPaths = ["/app", "/app/emails", "/app/calendar", "/app/leads", "/app/connections", "/app/flow", "/app/files"];
     if (appPaths.includes(url.pathname)) {
-      const needsData = url.pathname !== "/app/leads" && url.pathname !== "/app/connections" && url.pathname !== "/app/flow";
+      const needsData = url.pathname !== "/app/leads" && url.pathname !== "/app/connections" && url.pathname !== "/app/flow" && url.pathname !== "/app/files";
       let events = [], emails = [], candidates = [], dataError = "";
       if (needsData) {
         try {
@@ -853,6 +1043,14 @@ const server = http.createServer(async (req, res) => {
       };
       const open = user.followups.filter((f) => !f.done);
       const done = user.followups.filter((f) => f.done);
+      const nowMs = Date.now();
+      const dueLabel = (f) => (f.due ? new Date(f.due).toLocaleString("en-US", { weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit", timeZone: DEFAULT_TZ }) : "");
+      const dueNow = open.filter((f) => f.due && new Date(f.due).getTime() <= nowMs).sort((a, b) => new Date(a.due) - new Date(b.due));
+      const openSorted = [...open].sort((a, b) => {
+        const ad = a.due ? new Date(a.due).getTime() : Infinity;
+        const bd = b.due ? new Date(b.due).getTime() : Infinity;
+        return ad - bd;
+      });
       const autoAdded = (user.candidates || []).filter((c) => c.status === "auto_added").slice(-5).reverse();
       const head = (title) => `
         <p><a class="back" href="/app">&larr; Home</a></p>
@@ -861,6 +1059,9 @@ const server = http.createServer(async (req, res) => {
 
       if (url.pathname === "/app") {
         const notes = [];
+        for (const f of dueNow.slice(0, 3)) {
+          notes.push({ href: "/app/leads", title: `Follow-up due: ${f.text}`, sub: `${dueLabel(f)}${f.note ? ` · ${f.note}` : ""}` });
+        }
         for (const c of candidates) {
           notes.push({ href: `/app/emails#cand-${esc(c.id)}`, title: `Email from ${senderName(c.from)}, add to calendar?`, sub: `${plain(c.title)} · ${c.label}` });
         }
@@ -881,11 +1082,51 @@ const server = http.createServer(async (req, res) => {
         <div class="tiles">
           <a class="tile" href="/app/emails">${badge(candidates.length)}<div class="tic">📧</div><div class="tname">Emails</div><div class="tsub">${candidates.length ? `${candidates.length} waiting on your answer` : "Invites and scheduling offers"}</div></a>
           <a class="tile" href="/app/calendar">${badge(events.length)}<div class="tic">📅</div><div class="tname">Calendar</div><div class="tsub">${events.length} event${events.length === 1 ? "" : "s"} today</div></a>
-          <a class="tile" href="/app/leads">${badge(open.length)}<div class="tic">🎯</div><div class="tname">Lead follow-ups</div><div class="tsub">${open.length} open</div></a>
+          <a class="tile" href="/app/leads">${badge(dueNow.length)}<div class="tic">🎯</div><div class="tname">Lead follow-ups</div><div class="tsub">${dueNow.length ? `${dueNow.length} due now · ${open.length} open` : `${open.length} open`}</div></a>
           <a class="tile" href="/app/connections"><div class="tic">🔗</div><div class="tname">Connections</div><div class="tsub">${user.ai_key ? "Google and AI connected" : "Google connected"}</div></a>
+          <a class="tile" href="/app/files"><div class="tic">📁</div><div class="tname">Files</div><div class="tsub">Your Google Drive</div></a>
           <a class="tile wide" href="sms:"><div class="tic">💬</div><div class="tname">Text messages</div><div class="tsub">Opens your messaging app</div></a>
           <a class="tile wide" href="https://agent.showingtime.com" target="_blank" rel="noopener"><div class="stlogo">Showing<span>Time</span></div><div class="tname">Schedule a showing</div><div class="tsub">Opens ShowingTime in a new tab</div></a>
         </div>
+        <div class="card"><strong>🔔 Device notifications</strong><br><span class="muted" id="pushstatus">Checking this device…</span><br><button class="btn" id="pushbtn" type="button" style="display:none">Turn on notifications</button> <button class="btn" id="pushtest" type="button" style="display:none">Send a test</button></div>
+        <script>
+        (function () {
+          var status = document.getElementById('pushstatus');
+          var btn = document.getElementById('pushbtn');
+          var test = document.getElementById('pushtest');
+          if (!('serviceWorker' in navigator) || !('PushManager' in window)) { status.textContent = 'This browser does not support push notifications.'; return; }
+          function urlB64ToUint8Array(b64) {
+            var pad = '='.repeat((4 - (b64.length % 4)) % 4);
+            var raw = atob((b64 + pad).replace(/-/g, '+').replace(/_/g, '/'));
+            var arr = new Uint8Array(raw.length);
+            for (var i = 0; i < raw.length; i++) arr[i] = raw.charCodeAt(i);
+            return arr;
+          }
+          var reg = null;
+          navigator.serviceWorker.register('/sw.js').then(function (r) {
+            reg = r;
+            return r.pushManager.getSubscription();
+          }).then(function (sub) {
+            if (sub) { status.textContent = 'Notifications are on for this device.'; test.style.display = ''; }
+            else { status.textContent = 'Get a buzz on this device when a follow-up comes due or an email needs your answer.'; btn.style.display = ''; }
+          }).catch(function () { status.textContent = 'Notifications could not be set up in this browser.'; });
+          btn.addEventListener('click', function () {
+            Notification.requestPermission().then(function (perm) {
+              if (perm !== 'granted') { status.textContent = 'Permission was not granted in this browser.'; return; }
+              fetch('/api/push/vapid').then(function (r) { return r.json(); }).then(function (v) {
+                return reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: urlB64ToUint8Array(v.publicKey) });
+              }).then(function (sub) {
+                return fetch('/api/push/subscribe', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(sub) });
+              }).then(function () {
+                status.textContent = 'Notifications are on for this device.'; btn.style.display = 'none'; test.style.display = '';
+              }).catch(function () { status.textContent = 'Something went wrong turning notifications on.'; });
+            });
+          });
+          test.addEventListener('click', function () {
+            fetch('/api/push/test', { method: 'POST' }).then(function () { status.textContent = 'Test sent. It should arrive within a few seconds.'; });
+          });
+        })();
+        </script>
       `));
       }
 
@@ -929,12 +1170,35 @@ const server = http.createServer(async (req, res) => {
         return sendHtml(res, 200, page("Lead follow-ups", `
         ${head("Lead follow-ups")}
         <h2>Follow-ups (${open.length} open)</h2>
-        <form class="inline" method="post" action="/api/followups">
-          <input type="text" name="text" placeholder="Add a follow-up, e.g. Call the TC about Friday's closing" required>
-          <button class="btn" type="submit">Add</button>
+        <form method="post" action="/api/followups">
+          <input type="text" name="text" placeholder="Follow up with, e.g. Call the TC about Friday's closing" required>
+          <span class="muted">When (optional)</span>
+          <input type="datetime-local" name="due">
+          <input type="text" name="note" placeholder="Brief note (optional)">
+          <button class="btn primary" type="submit">Add follow-up</button>
         </form>
-        ${open.map((f) => `<form method="post" action="/api/followups/toggle"><input type="hidden" name="id" value="${f.id}"><label><input type="checkbox" onchange="this.form.submit()"> ${esc(f.text)}</label></form>`).join("")}
+        ${openSorted.map((f) => {
+          const overdue = f.due && new Date(f.due).getTime() <= nowMs;
+          return `<div class="card"><form method="post" action="/api/followups/toggle"><input type="hidden" name="id" value="${f.id}"><label><input type="checkbox" onchange="this.form.submit()"> ${esc(f.text)}</label></form>${f.due ? `<span class="muted">${overdue ? "<strong>Due now:</strong> " : "Due "}${esc(dueLabel(f))}</span>` : ""}${f.note ? `<br><span class="muted">${esc(f.note)}</span>` : ""}</div>`;
+        }).join("")}
         ${done.map((f) => `<form method="post" action="/api/followups/toggle"><input type="hidden" name="id" value="${f.id}"><label class="done"><input type="checkbox" checked onchange="this.form.submit()"> ${esc(f.text)}</label></form>`).join("")}
+      `));
+      }
+
+      if (url.pathname === "/app/files") {
+        const q = (url.searchParams.get("q") || "").trim();
+        let files = [], driveError = "";
+        try { files = await driveFiles(store, user, q); } catch (e) { driveError = String(e.message || e); }
+        const kindOf = (mt) => mt === "application/vnd.google-apps.folder" ? "Folder" : mt === "application/vnd.google-apps.document" ? "Google Doc" : mt === "application/vnd.google-apps.spreadsheet" ? "Google Sheet" : mt === "application/vnd.google-apps.presentation" ? "Google Slides" : mt === "application/pdf" ? "PDF" : (mt || "").startsWith("image/") ? "Image" : "File";
+        const fmtDay = (iso) => (iso ? new Date(iso).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric", timeZone: DEFAULT_TZ }) : "");
+        return sendHtml(res, 200, page("Files", `
+        ${head("Files")}
+        <form method="get" action="/app/files">
+          <input type="text" name="q" placeholder="Search your Drive by file name" value="${esc(q)}">
+          <button class="btn primary" type="submit">Search</button>
+        </form>
+        <h2>${q ? `Results for "${esc(q)}"` : "Recent files"}</h2>
+        ${driveError ? `<div class="card"><strong>Could not load Drive files.</strong><br><span class="muted">${esc(driveError)}</span><br><span class="muted">If Drive access was just added, sign out and back in so Google grants it.</span></div>` : files.length ? files.map((f) => `<div class="card"><strong>${esc(f.name)}</strong><br><span class="muted">${esc(kindOf(f.mimeType))} · ${esc(fmtDay(f.modifiedTime))}</span><br><a href="${esc(f.webViewLink || "#")}" target="_blank" rel="noopener">Open in Drive</a></div>`).join("") : `<p class="muted">No files found.</p>`}
       `));
       }
 
