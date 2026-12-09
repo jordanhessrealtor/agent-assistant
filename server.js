@@ -245,15 +245,129 @@ async function eventsOnDay(store, user, { year, month, day }) {
   const data = await googleGet(store, user, `https://www.googleapis.com/calendar/v3/calendars/primary/events?${params}`);
   return data.items || [];
 }
+// ---------- candidate helpers ----------
+function titleWords(text) {
+  return (text || "").toLowerCase().replace(/[^a-z0-9 ]/g, " ").split(/\s+/).filter((w) => w.length > 3);
+}
+function summaryMatches(summary, words) {
+  const s = (summary || "").toLowerCase();
+  return words.length > 0 && words.filter((w) => s.includes(w)).length >= Math.min(2, words.length);
+}
+async function deleteCalendarEvent(store, user, eventId) {
+  const token = await accessToken(store, user);
+  const r = await fetch(`https://www.googleapis.com/calendar/v3/calendars/primary/events/${encodeURIComponent(eventId)}`, {
+    method: "DELETE",
+    headers: { Authorization: `Bearer ${token}` },
+    signal: AbortSignal.timeout(8000),
+  });
+  if (!r.ok && r.status !== 410) throw new Error(`calendar delete failed: ${r.status}`);
+}
+function extractTextBody(msg) {
+  const parts = [];
+  const walk = (p) => {
+    if (!p) return;
+    if (p.mimeType === "text/plain" && p.body?.data) parts.push(p.body.data);
+    (p.parts || []).forEach(walk);
+  };
+  walk(msg.payload);
+  if (!parts.length && msg.payload?.body?.data) parts.push(msg.payload.body.data);
+  return parts.map((d) => Buffer.from(d.replace(/-/g, "+").replace(/_/g, "/"), "base64").toString("utf8")).join("\n");
+}
+function parseTime12(text) {
+  const m = String(text).match(/(\d{1,2}):(\d{2})\s*([AP]M)/i);
+  if (!m) return null;
+  let hh = Number(m[1]) % 12;
+  if (m[3].toUpperCase() === "PM") hh += 12;
+  return `${String(hh).padStart(2, "0")}:${m[2]}`;
+}
+
+// ---------- ShowingTime confirmed showings ----------
+// A "YOUR SHOWING CONFIRMED" email from ShowingTime means a showing the user
+// will conduct is locked in. Those are handled automatically: the detailed
+// event goes straight onto the calendar, replacing any generic entry Gmail
+// already created for the same showing.
+const DETAIL_MARKER = "Added by Agent Assistant";
+function parseShowingTime(subject, text, fromHeader) {
+  if (!/^YOUR SHOWING CONFIRMED/i.test(subject || "")) return null;
+  const addrM = subject.match(/\|\s*(.+?)\s+(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun),/i);
+  const whenM = text.match(/scheduled for \w+,\s*(\w+ \d{1,2}, \d{4})\s+(\d{1,2}:\d{2}\s*[AP]M)\s*-\s*(\d{1,2}:\d{2}\s*[AP]M)/i);
+  if (!addrM || !whenM) return null;
+  const dateObj = new Date(`${whenM[1]} 12:00:00`);
+  if (isNaN(dateObj)) return null;
+  const date = `${dateObj.getFullYear()}-${String(dateObj.getMonth() + 1).padStart(2, "0")}-${String(dateObj.getDate()).padStart(2, "0")}`;
+  const grab = (re) => { const g = text.match(re); return g ? g[1].replace(/\s+/g, " ").trim() : ""; };
+  const buyer = grab(/Your Buyer:\s*\**\s*([^\n|*]+)/);
+  const agent = grab(/Presented by:\s*\**\s*([^\n|*]+)/);
+  const brokerage = (fromHeader.match(/on behalf of (.+?)\s*</i) || [])[1] || "";
+  const lockCode = grab(/Combination[\s\S]{0,40}?(\d{3,})/);
+  const priceM = text.match(/\$([\d,]+)\s*\|\s*[A-Z ]+\|\s*ID#\s*(\d+)/);
+  const dirLine = (text.split("\n").find((l) => /Tap on the listing address/i.test(l)) || "").replace(/[*|]/g, " ").replace(/Tap on the listing address.*$/i, "").replace(/\s+/g, " ").trim();
+  const noteM = text.match(/Please make sure[^\n|]*/i);
+  const desc = [
+    buyer ? `Buyer: ${buyer}` : "",
+    agent ? `Listing agent: ${agent}${brokerage ? `, ${brokerage}` : ""}` : "",
+    lockCode ? `Lockbox: combination ${lockCode}` : "",
+    /No alarm information provided/i.test(text) ? "Alarm: no alarm information provided" : "",
+    dirLine ? `Directions: ${dirLine}` : "",
+    noteM ? `Notes: ${noteM[0].trim()}` : "",
+    priceM ? `$${priceM[1]} · MLS# ${priceM[2]}` : "",
+    `${DETAIL_MARKER} from the ShowingTime confirmation email.`,
+  ].filter(Boolean).join("\n");
+  return {
+    address: addrM[1].trim(),
+    buyer,
+    date,
+    startTime: parseTime12(whenM[2]),
+    endTime: parseTime12(whenM[3]),
+    label: dateObj.toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric" }) + ` at ${whenM[2].toUpperCase()}`,
+    description: desc,
+  };
+}
+async function autoAddShowing(store, user, parsed) {
+  const [y, mo, d] = parsed.date.split("-").map(Number);
+  const dayEvents = await eventsOnDay(store, user, { year: y, month: mo - 1, day: d }).catch(() => []);
+  const streetKey = parsed.address.split(",")[0].toLowerCase().trim();
+  const startMs = new Date(`${parsed.date}T${parsed.startTime}:00`).getTime();
+  const endMs = new Date(`${parsed.date}T${parsed.endTime}:00`).getTime();
+  const overlaps = (ev) => {
+    const s = ev.start?.dateTime ? new Date(ev.start.dateTime).getTime() : null;
+    const e = ev.end?.dateTime ? new Date(ev.end.dateTime).getTime() : null;
+    if (s === null) return true;
+    return s < endMs && (e === null || e > startMs);
+  };
+  const mentions = (ev) => `${ev.summary || ""} ${ev.location || ""}`.toLowerCase().includes(streetKey);
+  const mine = dayEvents.filter((ev) => mentions(ev) && overlaps(ev));
+  if (mine.some((ev) => (ev.description || "").includes(DETAIL_MARKER))) return "already";
+  let replaced = false;
+  for (const ev of mine) {
+    await deleteCalendarEvent(store, user, ev.id).catch(() => {});
+    replaced = true;
+  }
+  await addCalendarEvent(store, user, {
+    title: `Showing: ${parsed.address}${parsed.buyer ? ` (${parsed.buyer})` : ""}`,
+    date: parsed.date,
+    time: parsed.startTime,
+    endTime: parsed.endTime,
+    location: parsed.address,
+    description: parsed.description,
+  });
+  return replaced ? "replaced" : "added";
+}
+
 // Candidates are stored on the user's record the moment they are detected,
 // with a status. "pending" ones are shown at the top of the Today page on
 // every visit until the user answers: Add (status "added") or No (status
-// "dismissed"). Answered ones never resurface.
+// "dismissed"). Answered ones never resurface. ShowingTime confirmed
+// showings skip the queue entirely and land as status "auto_added".
+const AUTOMATED_FROM = /(clickcontracts|northstarmls|zillow|realtor\.com|render\.com|facebook|instagram|mailchimp|constantcontact|noreply|no-reply|do-not-reply|donotreply|notifications@|alerts@|mailer-daemon)/i;
+const CONFIRM_SUBJECT = /^(re:\s*)?(confirmed|confirmation|receipt|invoice|payment received|booking confirmed|order confirmed)/i;
 async function emailEventCandidates(store, user) {
   user.candidates = user.candidates || [];
   const known = new Set(user.candidates.map((c) => c.id));
   const list = await googleGet(store, user, "https://gmail.googleapis.com/gmail/v1/users/me/messages?maxResults=25&q=" + encodeURIComponent("newer_than:7d"));
   const now = new Date();
+  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  const horizon = new Date(today); horizon.setDate(horizon.getDate() + 30);
   let changed = false;
   const fresh = (list.messages || []).filter((m) => !known.has(m.id));
   const msgs = await Promise.all(fresh.map((m) =>
@@ -267,14 +381,41 @@ async function emailEventCandidates(store, user) {
     const msg = entry.msg;
     const headers = Object.fromEntries((msg.payload?.headers || []).map((h) => [h.name, h.value]));
     const subject = headers.Subject || "";
+    const from = headers.From || "";
+    if (/showingtime\.com/i.test(from)) {
+      if (/^YOUR SHOWING CONFIRMED/i.test(subject)) {
+        const full = await googleGet(store, user, `https://gmail.googleapis.com/gmail/v1/users/me/messages/${m.id}?format=full`).catch(() => null);
+        const parsed = full ? parseShowingTime(subject, extractTextBody(full), from) : null;
+        if (parsed) {
+          const outcome = await autoAddShowing(store, user, parsed).catch(() => null);
+          if (outcome) {
+            user.candidates.push({
+              id: m.id,
+              status: "auto_added",
+              kind: "showing",
+              detected_at: new Date().toISOString(),
+              title: `Showing: ${parsed.address}${parsed.buyer ? ` (${parsed.buyer})` : ""}`,
+              from,
+              date: parsed.date,
+              time: parsed.startTime,
+              label: parsed.label,
+              note: outcome === "replaced" ? "Replaced the generic calendar entry with the detailed one." : outcome === "already" ? "Already on your calendar with full details." : "Added to your calendar with the full details.",
+            });
+            changed = true;
+          }
+        }
+      }
+      continue;
+    }
+    if (AUTOMATED_FROM.test(from)) continue;
+    if (CONFIRM_SUBJECT.test(subject)) continue;
     const when = parseCandidateDate(`${subject} ${msg.snippet || ""}`, now);
-    if (!when) continue;
+    if (!when || when.hh === null) continue;
+    const candDate = new Date(when.year, when.month, when.day);
+    if (candDate < today || candDate > horizon) continue;
     const dayEvents = await eventsOnDay(store, user, when).catch(() => []);
-    const words = subject.toLowerCase().replace(/[^a-z0-9 ]/g, " ").split(/\s+/).filter((w) => w.length > 3);
-    const already = dayEvents.some((ev) => {
-      const s = (ev.summary || "").toLowerCase();
-      return words.length && words.filter((w) => s.includes(w)).length >= Math.min(2, words.length);
-    });
+    const words = titleWords(subject);
+    const already = dayEvents.some((ev) => summaryMatches(ev.summary, words));
     if (already) continue;
     const mm = String(when.month + 1).padStart(2, "0");
     const dd = String(when.day).padStart(2, "0");
@@ -291,22 +432,32 @@ async function emailEventCandidates(store, user) {
     changed = true;
   }
   if (changed) saveStore(store);
-  return user.candidates.filter((c) => c.status === "pending").slice(0, 10);
+  return user.candidates
+    .filter((c) => c.status === "pending")
+    .sort((a, b) => `${a.date}T${a.time || "99:99"}`.localeCompare(`${b.date}T${b.time || "99:99"}`))
+    .slice(0, 10);
 }
-async function addCalendarEvent(store, user, { title, date, time }) {
+async function addCalendarEvent(store, user, { title, date, time, endTime, location, description }) {
   const event = time
     ? { summary: title, start: { dateTime: `${date}T${time}:00`, timeZone: DEFAULT_TZ }, end: { dateTime: `${date}T${time}:00`, timeZone: DEFAULT_TZ } }
     : { summary: title, start: { date }, end: { date } };
   if (time) {
-    const [h, min] = time.split(":").map(Number);
-    const endH = String((h + 1) % 24).padStart(2, "0");
-    event.end.dateTime = `${date}T${endH}:${String(min).padStart(2, "0")}:00`;
+    if (endTime) {
+      event.end.dateTime = `${date}T${endTime}:00`;
+    } else {
+      const [h, min] = time.split(":").map(Number);
+      const endH = String((h + 1) % 24).padStart(2, "0");
+      event.end.dateTime = `${date}T${endH}:${String(min).padStart(2, "0")}:00`;
+    }
   }
+  if (location) event.location = location;
+  if (description) event.description = description;
   const token = await accessToken(store, user);
   const r = await fetch("https://www.googleapis.com/calendar/v3/calendars/primary/events", {
     method: "POST",
     headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
     body: JSON.stringify(event),
+    signal: AbortSignal.timeout(10000),
   });
   if (!r.ok) throw new Error(`calendar add failed: ${r.status}`);
   return r.json();
@@ -403,6 +554,13 @@ const server = http.createServer(async (req, res) => {
       const cid = (body.get("cid") || "").trim();
       if (title && /^\d{4}-\d{2}-\d{2}$/.test(date)) {
         try {
+          const [yy, ym, yd] = date.split("-").map(Number);
+          const dayEvents = await eventsOnDay(store, user, { year: yy, month: ym - 1, day: yd }).catch(() => []);
+          const words = titleWords(title);
+          for (const ev of dayEvents) {
+            if ((ev.description || "").includes(DETAIL_MARKER)) continue;
+            if (summaryMatches(ev.summary, words)) await deleteCalendarEvent(store, user, ev.id).catch(() => {});
+          }
           await addCalendarEvent(store, user, { title, date, time });
           const cand = (user.candidates || []).find((c) => c.id === cid);
           if (cand) { cand.status = "added"; saveStore(store); }
@@ -441,6 +599,7 @@ const server = http.createServer(async (req, res) => {
       };
       const open = user.followups.filter((f) => !f.done);
       const done = user.followups.filter((f) => f.done);
+      const autoAdded = (user.candidates || []).filter((c) => c.status === "auto_added").slice(-5).reverse();
       return sendHtml(res, 200, page("Today", `
         <p class="eyebrow">Agent Assistant</p>
         <h1>Today</h1>
@@ -451,6 +610,8 @@ const server = http.createServer(async (req, res) => {
         ${candidates.map((c) => `<div class="card"><strong>${esc(c.title)}</strong><br><span class="muted">${esc(c.label)} · from ${esc(c.from)}</span><br>
           <form class="inline" method="post" action="/api/calendar/add"><input type="hidden" name="cid" value="${esc(c.id)}"><input type="hidden" name="title" value="${esc(c.title)}"><input type="hidden" name="date" value="${esc(c.date)}"><input type="hidden" name="time" value="${esc(c.time)}"><button class="btn primary" type="submit">Add to calendar</button></form>
           <form class="inline" method="post" action="/api/calendar/dismiss"><input type="hidden" name="cid" value="${esc(c.id)}"><button class="btn" type="submit">No</button></form></div>`).join("")}` : ""}
+        ${autoAdded.length ? `<h2>Added for you</h2>
+        ${autoAdded.map((c) => `<div class="card"><strong>${esc(c.title)}</strong><br><span class="muted">${esc(c.label)} · ${esc(c.note || "Added to your calendar.")}</span></div>`).join("")}` : ""}
         <h2>Calendar today</h2>
         ${events.length ? `<ul>${events.map((ev) => `<li><strong>${esc(fmtTime(ev))}</strong> ${esc(ev.summary || "(no title)")}${ev.location ? ` <span class="muted">${esc(ev.location)}</span>` : ""}</li>`).join("")}</ul>` : `<p class="muted">Nothing on the calendar today.</p>`}
         <h2>Email checks</h2>
