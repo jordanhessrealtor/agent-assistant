@@ -795,6 +795,11 @@ const server = http.createServer(async (req, res) => {
         const n = plain(from).split("<")[0].trim();
         return n || plain(from).replace(/<[^>]*>/g, "").trim() || "someone";
       };
+      const fmtMailDate = (dstr) => {
+        const d = new Date(dstr);
+        if (!dstr || isNaN(d)) return "";
+        return d.toLocaleString("en-US", { weekday: "short", hour: "numeric", minute: "2-digit", timeZone: DEFAULT_TZ });
+      };
       const open = user.followups.filter((f) => !f.done);
       const done = user.followups.filter((f) => f.done);
       const autoAdded = (user.candidates || []).filter((c) => c.status === "auto_added").slice(-5).reverse();
@@ -842,16 +847,17 @@ const server = http.createServer(async (req, res) => {
           <form class="inline" method="post" action="/api/calendar/add"><input type="hidden" name="cid" value="${esc(c.id)}"><input type="hidden" name="title" value="${esc(c.title)}"><input type="hidden" name="date" value="${esc(c.date)}"><input type="hidden" name="time" value="${esc(c.time)}"><button class="btn primary" type="submit">Add to calendar</button></form>
           <form class="inline" method="post" action="/api/calendar/dismiss"><input type="hidden" name="cid" value="${esc(c.id)}"><button class="btn" type="submit">No</button></form></div>`).join("")}` : `<p class="muted">Nothing waiting on your answer.</p>`}
         <h2>Email checks</h2>
-        ${emails.length ? `<ul>${emails.map((m) => {
+        ${!user.ai_key ? `<div class="card"><strong>Want suggested replies?</strong><br><span class="muted">Add your AI key once and every email here gets a draft reply with a suggested next move.</span><br><a href="/app/connections">Add your AI key</a></div>` : ""}
+        ${emails.length ? emails.map((m) => {
           const s = (user.suggestions || {})[m.id];
           const suggestUi = user.ai_key
             ? `<form class="inline" method="post" action="/api/ai/suggest"><input type="hidden" name="mid" value="${esc(m.id)}"><button class="btn" type="submit">Suggest a reply</button></form>`
-            : `<a href="/app/connections">Add your AI key to get suggested replies</a>`;
+            : "";
           const card = !s ? "" : s.error
             ? `<div class="card"><strong>Suggested reply did not work.</strong><br><span class="muted">${esc(s.error)}</span></div>`
             : `<div class="card">${s.action ? `<strong>Suggested move:</strong> ${esc(s.action)}<br>` : ""}<form method="post" action="/api/ai/send"><input type="hidden" name="mid" value="${esc(m.id)}"><textarea name="body" rows="7">${esc(s.draft)}</textarea><button class="btn primary" type="submit">Send reply</button></form><form class="inline" method="post" action="/api/ai/dismiss"><input type="hidden" name="mid" value="${esc(m.id)}"><button class="btn" type="submit">Dismiss</button></form></div>`;
-          return `<li id="mail-${esc(m.id)}">${m.unread ? "<strong>New:</strong> " : ""}${esc(m.subject)} <span class="muted">from ${esc(m.from)}</span><br>${suggestUi}${card}</li>`;
-        }).join("")}</ul>` : `<p class="muted">No recent email.</p>`}
+          return `<div class="card" id="mail-${esc(m.id)}"><strong>${m.unread ? "New · " : ""}${esc(m.subject)}</strong><br><span class="muted">${esc(senderName(m.from))}${fmtMailDate(m.date) ? ` · ${esc(fmtMailDate(m.date))}` : ""}</span>${suggestUi ? `<br>${suggestUi}` : ""}${card}</div>`;
+        }).join("") : `<p class="muted">No recent email.</p>`}
       `));
       }
 
