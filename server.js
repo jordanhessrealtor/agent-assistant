@@ -110,7 +110,7 @@ function page(title, body) {
   .stlogo span { color: #57b6e5; }
   .back { text-decoration: none; font-size: 0.95rem; }
   ul { padding-left: 1.1em; } li { margin: 0.35em 0; }
-  input[type=email], input[type=text], input[type=password], input[type=datetime-local], textarea { width: 100%; padding: 10px; border-radius: 8px; border: 1px solid rgba(127,127,127,0.5); box-sizing: border-box; font: inherit; margin: 4px 0; }
+  input[type=email], input[type=text], input[type=password], input[type=datetime-local], input[type=date], input[type=time], textarea { width: 100%; padding: 10px; border-radius: 8px; border: 1px solid rgba(127,127,127,0.5); box-sizing: border-box; font: inherit; margin: 4px 0; }
   textarea { margin: 8px 0; }
   form.inline { display: flex; gap: 8px; } form.inline input { flex: 1; }
   .row { display: flex; justify-content: space-between; gap: 12px; align-items: baseline; }
@@ -230,7 +230,7 @@ async function aiSuggestReply(user, msg) {
     method: "POST",
     headers: { "x-api-key": user.ai_key, "anthropic-version": "2023-06-01", "Content-Type": "application/json" },
     signal: AbortSignal.timeout(30000),
-    body: JSON.stringify({ model: AI_MODEL, max_tokens: 700, system, messages: [{ role: "user", content }] }),
+    body: JSON.stringify({ model: user.prefs && user.prefs.ai_model === "smart" ? "claude-sonnet-4-5" : AI_MODEL, max_tokens: 700, system, messages: [{ role: "user", content }] }),
   });
   if (!r.ok) throw new Error(`ai ${r.status}: ${(await r.text()).slice(0, 200)}`);
   const data = await r.json();
@@ -347,6 +347,49 @@ async function webPushSend(store, sub, payloadObj) {
   return r.status;
 }
 
+function oooWindow(user) {
+  const o = user.ooo;
+  if (!o || !o.enabled || !o.start_date || !o.end_date) return null;
+  try {
+    const startMs = new Date(wallToInstant(DEFAULT_TZ, o.start_date, o.start_time || "00:00")).getTime();
+    const endMs = new Date(wallToInstant(DEFAULT_TZ, o.end_date, o.end_time || "23:59")).getTime();
+    if (isNaN(startMs) || isNaN(endMs) || endMs < startMs) return null;
+    return { startMs, endMs, key: `${o.start_date}T${o.start_time || "00:00"}` };
+  } catch { return null; }
+}
+
+// While the user's out of office window is active, reply once per sender
+// with their message. Skips automated mail, list mail, and the user themself.
+async function oooPass(store, user, win, now) {
+  const ooo = user.ooo;
+  if (!ooo.message) return;
+  user.ooo_replied = user.ooo_replied || {};
+  const replied = new Set(user.ooo_replied[win.key] || []);
+  const list = await googleGet(store, user, "https://gmail.googleapis.com/gmail/v1/users/me/messages?maxResults=25&q=" + encodeURIComponent("in:inbox newer_than:2d"));
+  let sent = 0;
+  for (const m of list.messages || []) {
+    if (sent >= 10) break;
+    const meta = await googleGet(store, user, `https://gmail.googleapis.com/gmail/v1/users/me/messages/${m.id}?format=metadata&metadataHeaders=From&metadataHeaders=Subject&metadataHeaders=List-Unsubscribe&metadataHeaders=Precedence`).catch(() => null);
+    if (!meta) continue;
+    const arrived = Number(meta.internalDate || 0);
+    if (!arrived || arrived < win.startMs || arrived > now) continue;
+    const headers = Object.fromEntries((meta.payload?.headers || []).map((h) => [h.name.toLowerCase(), h.value]));
+    const from = headers["from"] || "";
+    if (AUTOMATED_FROM.test(from)) continue;
+    if (headers["list-unsubscribe"] || /bulk|list/i.test(headers["precedence"] || "")) continue;
+    const emailM = from.match(/<([^>]+)>/) || from.match(/([\w.+-]+@[\w-]+\.[\w.]+)/);
+    const senderEmail = (emailM ? emailM[1] : "").toLowerCase();
+    if (!senderEmail || senderEmail === (user.email || "").toLowerCase()) continue;
+    if (replied.has(senderEmail)) continue;
+    const full = await getFullMessage(store, user, m.id).catch(() => null);
+    if (!full) continue;
+    await sendGmailReply(store, user, full, ooo.message);
+    replied.add(senderEmail);
+    sent++;
+  }
+  user.ooo_replied[win.key] = [...replied];
+}
+
 // Runs when the checker pings the app: refreshes each user's email scan,
 // then pushes anything newly due or newly detected to their devices.
 // Self-rate-limited and every push is recorded, so nothing sends twice.
@@ -367,22 +410,28 @@ async function runPushCheck(store) {
       }
     };
     const hasSubs = user.push_subs.length > 0;
+    const prefs = user.prefs || {};
+    const canPush = (kind) => hasSubs && prefs[kind] !== false;
     for (const f of user.followups || []) {
       if (f.done || !f.due || user.notified_followups[f.id]) continue;
       if (new Date(f.due).getTime() <= now) {
-        if (hasSubs) await send({ title: "Follow-up due", body: f.text + (f.note ? ` · ${f.note}` : ""), url: "/app/leads" });
+        if (canPush("push_followups")) await send({ title: "Follow-up due", body: f.text + (f.note ? ` · ${f.note}` : ""), url: "/app/leads" });
         user.notified_followups[f.id] = new Date(now).toISOString();
       }
     }
     for (const c of user.candidates || []) {
       if (user.notified_candidates[c.id]) continue;
       if (c.status === "pending") {
-        if (hasSubs) await send({ title: "Email needs your answer", body: `${plain(c.title)} · ${c.label}`, url: "/app/emails" });
+        if (canPush("push_candidates")) await send({ title: "Email needs your answer", body: `${plain(c.title)} · ${c.label}`, url: "/app/emails" });
         user.notified_candidates[c.id] = new Date(now).toISOString();
       } else if (c.status === "auto_added" && now - new Date(c.detected_at || 0).getTime() < 24 * 3600 * 1000) {
-        if (hasSubs) await send({ title: "Showing added to your calendar", body: plain(c.title), url: "/app/calendar" });
+        if (canPush("push_showings")) await send({ title: "Showing added to your calendar", body: plain(c.title), url: "/app/calendar" });
         user.notified_candidates[c.id] = new Date(now).toISOString();
       }
+    }
+    const win = oooWindow(user);
+    if (win && now >= win.startMs && now <= win.endMs) {
+      try { await oooPass(store, user, win, now); } catch {}
     }
   }
   saveStore(store);
@@ -817,6 +866,9 @@ const server = http.createServer(async (req, res) => {
         push_subs: existing.push_subs || [],
         notified_followups: existing.notified_followups || {},
         notified_candidates: existing.notified_candidates || {},
+        prefs: existing.prefs || {},
+        ooo: existing.ooo || null,
+        ooo_replied: existing.ooo_replied || {},
         ai_key: existing.ai_key || "",
         ai_key_hint: existing.ai_key_hint || "",
         linked_at: existing.linked_at || new Date().toISOString(),
@@ -887,6 +939,29 @@ const server = http.createServer(async (req, res) => {
       saveStore(store);
       res.writeHead(200, { "Content-Type": "application/json" });
       return res.end(JSON.stringify({ ok: true, sent }));
+    }
+    if (url.pathname === "/api/settings/prefs" && req.method === "POST") {
+      const body = await readBody(req);
+      user.prefs = user.prefs || {};
+      user.prefs.push_followups = !!body.get("push_followups");
+      user.prefs.push_candidates = !!body.get("push_candidates");
+      user.prefs.push_showings = !!body.get("push_showings");
+      user.prefs.ai_model = body.get("ai_model") === "smart" ? "smart" : "fast";
+      saveStore(store);
+      return redirect(res, "/app/settings");
+    }
+    if (url.pathname === "/api/ooo" && req.method === "POST") {
+      const body = await readBody(req);
+      user.ooo = {
+        enabled: !!body.get("enabled"),
+        start_date: (body.get("start_date") || "").trim(),
+        start_time: (body.get("start_time") || "").trim(),
+        end_date: (body.get("end_date") || "").trim(),
+        end_time: (body.get("end_time") || "").trim(),
+        message: (body.get("message") || "").trim(),
+      };
+      saveStore(store);
+      return redirect(res, "/app/ooo");
     }
     if (url.pathname === "/api/followups" && req.method === "POST") {
       const body = await readBody(req);
@@ -1014,9 +1089,9 @@ const server = http.createServer(async (req, res) => {
       return redirect(res, "/app/flow");
     }
 
-    const appPaths = ["/app", "/app/emails", "/app/calendar", "/app/leads", "/app/connections", "/app/flow", "/app/files"];
+    const appPaths = ["/app", "/app/emails", "/app/calendar", "/app/leads", "/app/connections", "/app/flow", "/app/files", "/app/settings", "/app/ooo"];
     if (appPaths.includes(url.pathname)) {
-      const needsData = url.pathname !== "/app/leads" && url.pathname !== "/app/connections" && url.pathname !== "/app/flow" && url.pathname !== "/app/files";
+      const needsData = url.pathname !== "/app/leads" && url.pathname !== "/app/connections" && url.pathname !== "/app/flow" && url.pathname !== "/app/files" && url.pathname !== "/app/settings" && url.pathname !== "/app/ooo";
       let events = [], emails = [], candidates = [], dataError = "";
       if (needsData) {
         try {
@@ -1085,48 +1160,11 @@ const server = http.createServer(async (req, res) => {
           <a class="tile" href="/app/leads">${badge(dueNow.length)}<div class="tic">🎯</div><div class="tname">Lead follow-ups</div><div class="tsub">${dueNow.length ? `${dueNow.length} due now · ${open.length} open` : `${open.length} open`}</div></a>
           <a class="tile" href="/app/connections"><div class="tic">🔗</div><div class="tname">Connections</div><div class="tsub">${user.ai_key ? "Google and AI connected" : "Google connected"}</div></a>
           <a class="tile" href="/app/files"><div class="tic">📁</div><div class="tname">Files</div><div class="tsub">Your Google Drive</div></a>
+          <a class="tile" href="/app/settings"><div class="tic">⚙️</div><div class="tname">Settings</div><div class="tsub">Notifications, replies, out of office</div></a>
           <a class="tile wide" href="sms:"><div class="tic">💬</div><div class="tname">Text messages</div><div class="tsub">Opens your messaging app</div></a>
           <a class="tile wide" href="https://agent.showingtime.com" target="_blank" rel="noopener"><div class="stlogo">Showing<span>Time</span></div><div class="tname">Schedule a showing</div><div class="tsub">Opens ShowingTime in a new tab</div></a>
         </div>
-        <div class="card"><strong>🔔 Device notifications</strong><br><span class="muted" id="pushstatus">Checking this device…</span><br><button class="btn" id="pushbtn" type="button" style="display:none">Turn on notifications</button> <button class="btn" id="pushtest" type="button" style="display:none">Send a test</button></div>
-        <script>
-        (function () {
-          var status = document.getElementById('pushstatus');
-          var btn = document.getElementById('pushbtn');
-          var test = document.getElementById('pushtest');
-          if (!('serviceWorker' in navigator) || !('PushManager' in window)) { status.textContent = 'This browser does not support push notifications.'; return; }
-          function urlB64ToUint8Array(b64) {
-            var pad = '='.repeat((4 - (b64.length % 4)) % 4);
-            var raw = atob((b64 + pad).replace(/-/g, '+').replace(/_/g, '/'));
-            var arr = new Uint8Array(raw.length);
-            for (var i = 0; i < raw.length; i++) arr[i] = raw.charCodeAt(i);
-            return arr;
-          }
-          var reg = null;
-          navigator.serviceWorker.register('/sw.js').then(function (r) {
-            reg = r;
-            return r.pushManager.getSubscription();
-          }).then(function (sub) {
-            if (sub) { status.textContent = 'Notifications are on for this device.'; test.style.display = ''; }
-            else { status.textContent = 'Get a buzz on this device when a follow-up comes due or an email needs your answer.'; btn.style.display = ''; }
-          }).catch(function () { status.textContent = 'Notifications could not be set up in this browser.'; });
-          btn.addEventListener('click', function () {
-            Notification.requestPermission().then(function (perm) {
-              if (perm !== 'granted') { status.textContent = 'Permission was not granted in this browser.'; return; }
-              fetch('/api/push/vapid').then(function (r) { return r.json(); }).then(function (v) {
-                return reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: urlB64ToUint8Array(v.publicKey) });
-              }).then(function (sub) {
-                return fetch('/api/push/subscribe', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(sub) });
-              }).then(function () {
-                status.textContent = 'Notifications are on for this device.'; btn.style.display = 'none'; test.style.display = '';
-              }).catch(function () { status.textContent = 'Something went wrong turning notifications on.'; });
-            });
-          });
-          test.addEventListener('click', function () {
-            fetch('/api/push/test', { method: 'POST' }).then(function () { status.textContent = 'Test sent. It should arrive within a few seconds.'; });
-          });
-        })();
-        </script>
+        <div class="card"><strong>🔔 Notifications and settings</strong><br><span class="muted">Turn on device notifications, choose what buzzes you, and set up your out of office reply.</span><br><a href="/app/settings">Open Settings</a></div>
       `));
       }
 
@@ -1182,6 +1220,102 @@ const server = http.createServer(async (req, res) => {
           return `<div class="card"><form method="post" action="/api/followups/toggle"><input type="hidden" name="id" value="${f.id}"><label><input type="checkbox" onchange="this.form.submit()"> ${esc(f.text)}</label></form>${f.due ? `<span class="muted">${overdue ? "<strong>Due now:</strong> " : "Due "}${esc(dueLabel(f))}</span>` : ""}${f.note ? `<br><span class="muted">${esc(f.note)}</span>` : ""}</div>`;
         }).join("")}
         ${done.map((f) => `<form method="post" action="/api/followups/toggle"><input type="hidden" name="id" value="${f.id}"><label class="done"><input type="checkbox" checked onchange="this.form.submit()"> ${esc(f.text)}</label></form>`).join("")}
+      `));
+      }
+
+      if (url.pathname === "/app/settings") {
+        const prefs = user.prefs || {};
+        const chk = (v) => (v !== false ? " checked" : "");
+        const winS = oooWindow(user);
+        const oooState = !user.ooo || !user.ooo.enabled ? "Off" : winS && Date.now() >= winS.startMs && Date.now() <= winS.endMs ? "On right now" : "Switch on, outside its dates";
+        return sendHtml(res, 200, page("Settings", `
+        ${head("Settings")}
+        <h2>Notifications on this device</h2>
+        <div class="card"><span class="muted" id="pushstatus">Checking this device…</span><br><button class="btn" id="pushbtn" type="button" style="display:none">Turn on notifications</button> <button class="btn" id="pushtest" type="button" style="display:none">Send a test</button></div>
+        <script>
+        (function () {
+          var status = document.getElementById('pushstatus');
+          var btn = document.getElementById('pushbtn');
+          var test = document.getElementById('pushtest');
+          if (!('serviceWorker' in navigator) || !('PushManager' in window)) { status.textContent = 'This browser does not support push notifications. Open the app in Chrome to turn them on.'; return; }
+          function urlB64ToUint8Array(b64) {
+            var pad = '='.repeat((4 - (b64.length % 4)) % 4);
+            var raw = atob((b64 + pad).replace(/-/g, '+').replace(/_/g, '/'));
+            var arr = new Uint8Array(raw.length);
+            for (var i = 0; i < raw.length; i++) arr[i] = raw.charCodeAt(i);
+            return arr;
+          }
+          var reg = null;
+          navigator.serviceWorker.register('/sw.js').then(function (r) {
+            reg = r;
+            return r.pushManager.getSubscription();
+          }).then(function (sub) {
+            if (sub) { status.textContent = 'Notifications are on for this device.'; test.style.display = ''; }
+            else { status.textContent = 'Notifications are off for this device.'; btn.style.display = ''; }
+          }).catch(function () { status.textContent = 'Notifications could not be set up in this browser.'; });
+          btn.addEventListener('click', function () {
+            Notification.requestPermission().then(function (perm) {
+              if (perm !== 'granted') { status.textContent = 'Permission was not granted in this browser.'; return; }
+              fetch('/api/push/vapid').then(function (r) { return r.json(); }).then(function (v) {
+                return reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: urlB64ToUint8Array(v.publicKey) });
+              }).then(function (sub) {
+                return fetch('/api/push/subscribe', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(sub) });
+              }).then(function () {
+                status.textContent = 'Notifications are on for this device.'; btn.style.display = 'none'; test.style.display = '';
+              }).catch(function () { status.textContent = 'Something went wrong turning notifications on.'; });
+            });
+          });
+          test.addEventListener('click', function () {
+            fetch('/api/push/test', { method: 'POST' }).then(function () { status.textContent = 'Test sent. It should arrive within a few seconds.'; });
+          });
+        })();
+        </script>
+        <h2>What buzzes you</h2>
+        <form method="post" action="/api/settings/prefs">
+          <div class="card">
+          <label><input type="checkbox" name="push_followups"${chk(prefs.push_followups)}> Follow-up reminders, when a follow-up comes due</label><br>
+          <label><input type="checkbox" name="push_candidates"${chk(prefs.push_candidates)}> Emails that need your answer</label><br>
+          <label><input type="checkbox" name="push_showings"${chk(prefs.push_showings)}> Showings added to your calendar</label>
+          </div>
+          <h2>Suggested replies</h2>
+          <div class="card">
+          <label><input type="radio" name="ai_model" value="fast"${prefs.ai_model !== "smart" ? " checked" : ""}> Fast drafts, cheapest, a fraction of a cent each</label><br>
+          <label><input type="radio" name="ai_model" value="smart"${prefs.ai_model === "smart" ? " checked" : ""}> Smarter drafts, still under a cent each</label>
+          <br><span class="muted">Uses your own AI key from Connections.</span>
+          </div>
+          <button class="btn primary" type="submit">Save settings</button>
+        </form>
+        <h2>Out of office</h2>
+        <div class="card"><strong>Status:</strong> ${esc(oooState)}<br><span class="muted">Set your dates, hours, and the reply message.</span><br><a href="/app/ooo">Open out of office</a></div>
+        <h2>Account</h2>
+        <div class="card"><a href="/app/connections">Connections, Google and AI key</a><br><a href="/auth/signout">Sign out</a></div>
+      `));
+      }
+
+      if (url.pathname === "/app/ooo") {
+        const o = user.ooo || {};
+        const winO = oooWindow(user);
+        const active = winO && Date.now() >= winO.startMs && Date.now() <= winO.endMs;
+        const fmtInstant = (ms) => new Date(ms).toLocaleString("en-US", { weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit", timeZone: DEFAULT_TZ });
+        const statusLine = !o.enabled ? "Out of office is off." : active ? `On right now, through ${esc(fmtInstant(winO.endMs))}.` : winO ? `Switch is on. Your window is ${esc(fmtInstant(winO.startMs))} to ${esc(fmtInstant(winO.endMs))}.` : "Switch is on, but the dates need a fix.";
+        const defaultMsg = "Hi, thanks for your email. I am out of the office and will reply when I return. If you need help sooner, please call me.";
+        return sendHtml(res, 200, page("Out of office", `
+        ${head("Out of office")}
+        <div class="card"><strong>${statusLine}</strong><br><span class="muted">While it is on, each person who emails you gets your message once. Newsletters and automated mail never get a reply. Replies go out within about 15 minutes.</span></div>
+        <form method="post" action="/api/ooo">
+          <div class="card">
+          <label><input type="checkbox" name="enabled"${o.enabled ? " checked" : ""}> <strong>Out of office on</strong></label>
+          <br><span class="muted">Starts</span>
+          <input type="date" name="start_date" value="${esc(o.start_date || "")}">
+          <input type="time" name="start_time" value="${esc(o.start_time || "")}">
+          <span class="muted">Ends</span>
+          <input type="date" name="end_date" value="${esc(o.end_date || "")}">
+          <input type="time" name="end_time" value="${esc(o.end_time || "")}">
+          <span class="muted">Your reply message</span>
+          <textarea name="message" rows="6">${esc(o.message || defaultMsg)}</textarea>
+          </div>
+          <button class="btn primary" type="submit">Save</button>
+        </form>
       `));
       }
 
