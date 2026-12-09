@@ -95,6 +95,15 @@ function page(title, body) {
   .or { display: flex; align-items: center; gap: 12px; margin: 20px 0 4px; opacity: 0.7; font-size: 0.8rem; }
   .or::before, .or::after { content: ""; flex: 1; border-top: 1px solid rgba(127,127,127,0.4); }
   .muted { opacity: 0.75; font-size: 0.9rem; }
+  .tiles { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-top: 14px; }
+  .tile { position: relative; display: block; border: 1px solid rgba(127,127,127,0.35); border-radius: 16px; padding: 18px 16px; text-decoration: none; color: inherit; background: rgba(127,127,127,0.06); }
+  .tile .tic { font-size: 1.7rem; line-height: 1; }
+  .tile .tname { font-family: "Sora", system-ui, sans-serif; font-weight: 700; font-size: 1.05rem; margin-top: 8px; }
+  .tile .tsub { opacity: 0.75; font-size: 0.85rem; margin-top: 2px; }
+  .badge { position: absolute; top: 10px; right: 10px; background: #d93025; color: #fff; border-radius: 999px; min-width: 23px; height: 23px; display: flex; align-items: center; justify-content: center; font-size: 0.78rem; font-weight: 700; padding: 0 6px; box-sizing: border-box; }
+  .note { display: block; border: 1px solid rgba(127,127,127,0.35); border-left: 4px solid #1a73e8; border-radius: 12px; padding: 12px 14px; margin: 10px 0; text-decoration: none; color: inherit; }
+  .note .ntitle { font-weight: 600; }
+  .back { text-decoration: none; font-size: 0.95rem; }
   ul { padding-left: 1.1em; } li { margin: 0.35em 0; }
   input[type=email], input[type=text] { width: 100%; padding: 10px; border-radius: 8px; border: 1px solid rgba(127,127,127,0.5); box-sizing: border-box; }
   form.inline { display: flex; gap: 8px; } form.inline input { flex: 1; }
@@ -201,7 +210,7 @@ async function inboxHighlights(store, user) {
   for (const msg of msgs) {
     if (!msg) continue;
     const headers = Object.fromEntries((msg.payload?.headers || []).map((h) => [h.name, h.value]));
-    out.push({ from: headers.From || "", subject: headers.Subject || "(no subject)", date: headers.Date || "", unread: (msg.labelIds || []).includes("UNREAD") });
+    out.push({ id: msg.id, from: headers.From || "", subject: headers.Subject || "(no subject)", date: headers.Date || "", unread: (msg.labelIds || []).includes("UNREAD") });
   }
   return out;
 }
@@ -600,7 +609,7 @@ const server = http.createServer(async (req, res) => {
         user.followups.push({ id: crypto.randomUUID(), text, done: false, created_at: new Date().toISOString() });
         saveStore(store);
       }
-      return redirect(res, "/app");
+      return redirect(res, "/app/leads");
     }
     if (url.pathname === "/api/calendar/add" && req.method === "POST") {
       const body = await readBody(req);
@@ -624,28 +633,32 @@ const server = http.createServer(async (req, res) => {
           // Leave the candidate pending so the app keeps asking.
         }
       }
-      return redirect(res, "/app");
+      return redirect(res, "/app/emails");
     }
     if (url.pathname === "/api/calendar/dismiss" && req.method === "POST") {
       const body = await readBody(req);
       const cand = (user.candidates || []).find((c) => c.id === (body.get("cid") || "").trim());
       if (cand) { cand.status = "dismissed"; saveStore(store); }
-      return redirect(res, "/app");
+      return redirect(res, "/app/emails");
     }
     if (url.pathname === "/api/followups/toggle" && req.method === "POST") {
       const body = await readBody(req);
       const item = user.followups.find((f) => f.id === body.get("id"));
       if (item) { item.done = !item.done; saveStore(store); }
-      return redirect(res, "/app");
+      return redirect(res, "/app/leads");
     }
 
-    if (url.pathname === "/app") {
+    const appPaths = ["/app", "/app/emails", "/app/calendar", "/app/leads", "/app/connections"];
+    if (appPaths.includes(url.pathname)) {
+      const needsData = url.pathname !== "/app/leads" && url.pathname !== "/app/connections";
       let events = [], emails = [], candidates = [], dataError = "";
-      try {
-        [events, emails] = await Promise.all([todayEvents(store, user), inboxHighlights(store, user)]);
-        candidates = await emailEventCandidates(store, user).catch(() => []);
-      } catch (e) {
-        dataError = String(e.message || e);
+      if (needsData) {
+        try {
+          [events, emails] = await Promise.all([todayEvents(store, user), inboxHighlights(store, user)]);
+          candidates = await emailEventCandidates(store, user).catch(() => []);
+        } catch (e) {
+          dataError = String(e.message || e);
+        }
       }
       const fmtTime = (ev) => {
         const s = ev.start?.dateTime || ev.start?.date || "";
@@ -653,25 +666,74 @@ const server = http.createServer(async (req, res) => {
         if (!s.includes("T")) return "All day";
         return new Date(s).toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit", timeZone: DEFAULT_TZ });
       };
+      const senderName = (from) => {
+        const n = plain(from).split("<")[0].trim();
+        return n || plain(from).replace(/<[^>]*>/g, "").trim() || "someone";
+      };
       const open = user.followups.filter((f) => !f.done);
       const done = user.followups.filter((f) => f.done);
       const autoAdded = (user.candidates || []).filter((c) => c.status === "auto_added").slice(-5).reverse();
-      return sendHtml(res, 200, page("Today", `
+      const head = (title) => `
+        <p><a class="back" href="/app">&larr; Home</a></p>
+        <h1>${title}</h1>`;
+      const errCard = dataError ? `<div class="card"><strong>Could not load Google data.</strong><br><span class="muted">${esc(dataError)}</span><br><span class="muted">If this keeps happening, disconnect and sign in again so Google renews access.</span></div>` : "";
+
+      if (url.pathname === "/app") {
+        const notes = [];
+        for (const c of candidates) {
+          notes.push({ href: `/app/emails#cand-${esc(c.id)}`, title: `Email from ${senderName(c.from)}, add to calendar?`, sub: `${plain(c.title)} · ${c.label}` });
+        }
+        for (const c of autoAdded.slice(0, 3)) {
+          notes.push({ href: "/app/calendar", title: plain(c.title), sub: `${c.label} · ${c.note || "Added to your calendar."}` });
+        }
+        for (const m of emails.filter((e) => e.unread && !AUTOMATED_FROM.test(e.from)).slice(0, 3)) {
+          notes.push({ href: `/app/emails#mail-${esc(m.id)}`, title: `New email from ${senderName(m.from)}`, sub: m.subject });
+        }
+        const badge = (n) => (n > 0 ? `<span class="badge">${n}</span>` : "");
+        return sendHtml(res, 200, page("Today", `
         <p class="eyebrow">Agent Assistant</p>
         <h1>Today</h1>
-        <p class="muted">Signed in as ${esc(user.name || user.email)} (${esc(user.email)}). <a href="/auth/signout">Sign out</a> · <a href="/auth/disconnect">Disconnect this Google account</a></p>
-        ${dataError ? `<div class="card"><strong>Could not load Google data.</strong><br><span class="muted">${esc(dataError)}</span><br><span class="muted">If this keeps happening, disconnect and sign in again so Google renews access.</span></div>` : ""}
+        <p class="muted">Signed in as ${esc(user.name || user.email)}. <a href="/auth/signout">Sign out</a></p>
+        ${errCard}
+        <h2>Notifications</h2>
+        ${notes.length ? notes.slice(0, 6).map((n) => `<a class="note" href="${n.href}"><span class="ntitle">${esc(n.title)}</span><br><span class="muted">${esc(n.sub)}</span></a>`).join("") : `<p class="muted">Nothing needs you right now.</p>`}
+        <div class="tiles">
+          <a class="tile" href="/app/emails">${badge(candidates.length)}<div class="tic">📧</div><div class="tname">Emails</div><div class="tsub">${candidates.length ? `${candidates.length} waiting on your answer` : "Invites and scheduling offers"}</div></a>
+          <a class="tile" href="/app/calendar">${badge(events.length)}<div class="tic">📅</div><div class="tname">Calendar</div><div class="tsub">${events.length} event${events.length === 1 ? "" : "s"} today</div></a>
+          <a class="tile" href="/app/leads">${badge(open.length)}<div class="tic">🎯</div><div class="tname">Lead follow-ups</div><div class="tsub">${open.length} open</div></a>
+          <a class="tile" href="/app/connections"><div class="tic">🔗</div><div class="tname">Connections</div><div class="tsub">Google connected</div></a>
+        </div>
+      `));
+      }
+
+      if (url.pathname === "/app/emails") {
+        return sendHtml(res, 200, page("Emails", `
+        ${head("Emails")}
+        ${errCard}
         ${candidates.length ? `<h2>Needs your answer</h2>
         <p class="muted">Found in your email and not on your calendar. These stay here until you answer each one.</p>
-        ${candidates.map((c) => `<div class="card"><strong>${esc(plain(c.title))}</strong><br><span class="muted">${esc(c.label)} · from ${esc(c.from)}</span><br>
+        ${candidates.map((c) => `<div class="card" id="cand-${esc(c.id)}"><strong>${esc(plain(c.title))}</strong><br><span class="muted">${esc(c.label)} · from ${esc(c.from)}</span><br>
           <form class="inline" method="post" action="/api/calendar/add"><input type="hidden" name="cid" value="${esc(c.id)}"><input type="hidden" name="title" value="${esc(c.title)}"><input type="hidden" name="date" value="${esc(c.date)}"><input type="hidden" name="time" value="${esc(c.time)}"><button class="btn primary" type="submit">Add to calendar</button></form>
-          <form class="inline" method="post" action="/api/calendar/dismiss"><input type="hidden" name="cid" value="${esc(c.id)}"><button class="btn" type="submit">No</button></form></div>`).join("")}` : ""}
+          <form class="inline" method="post" action="/api/calendar/dismiss"><input type="hidden" name="cid" value="${esc(c.id)}"><button class="btn" type="submit">No</button></form></div>`).join("")}` : `<p class="muted">Nothing waiting on your answer.</p>`}
+        <h2>Email checks</h2>
+        ${emails.length ? `<ul>${emails.map((m) => `<li id="mail-${esc(m.id)}">${m.unread ? "<strong>New:</strong> " : ""}${esc(m.subject)} <span class="muted">from ${esc(m.from)}</span></li>`).join("")}</ul>` : `<p class="muted">No recent email.</p>`}
+      `));
+      }
+
+      if (url.pathname === "/app/calendar") {
+        return sendHtml(res, 200, page("Calendar", `
+        ${head("Calendar")}
+        ${errCard}
         ${autoAdded.length ? `<h2>Added for you</h2>
         ${autoAdded.map((c) => `<div class="card"><strong>${esc(plain(c.title))}</strong><br><span class="muted">${esc(c.label)} · ${esc(c.note || "Added to your calendar.")}</span></div>`).join("")}` : ""}
         <h2>Calendar today</h2>
         ${events.length ? `<ul>${events.map((ev) => `<li><strong>${esc(fmtTime(ev))}</strong> ${esc(ev.summary || "(no title)")}${ev.location ? ` <span class="muted">${esc(ev.location)}</span>` : ""}</li>`).join("")}</ul>` : `<p class="muted">Nothing on the calendar today.</p>`}
-        <h2>Email checks</h2>
-        ${emails.length ? `<ul>${emails.map((m) => `<li>${m.unread ? "<strong>New:</strong> " : ""}${esc(m.subject)} <span class="muted">from ${esc(m.from)}</span></li>`).join("")}</ul>` : `<p class="muted">No recent email.</p>`}
+      `));
+      }
+
+      if (url.pathname === "/app/leads") {
+        return sendHtml(res, 200, page("Lead follow-ups", `
+        ${head("Lead follow-ups")}
         <h2>Follow-ups (${open.length} open)</h2>
         <form class="inline" method="post" action="/api/followups">
           <input type="text" name="text" placeholder="Add a follow-up, e.g. Call the TC about Friday's closing" required>
@@ -679,10 +741,17 @@ const server = http.createServer(async (req, res) => {
         </form>
         ${open.map((f) => `<form method="post" action="/api/followups/toggle"><input type="hidden" name="id" value="${f.id}"><label><input type="checkbox" onchange="this.form.submit()"> ${esc(f.text)}</label></form>`).join("")}
         ${done.map((f) => `<form method="post" action="/api/followups/toggle"><input type="hidden" name="id" value="${f.id}"><label class="done"><input type="checkbox" checked onchange="this.form.submit()"> ${esc(f.text)}</label></form>`).join("")}
-        <h2>Connections</h2>
-        <div class="card"><strong>Google:</strong> connected as ${esc(user.email)}<br><span class="muted">Calendar and Gmail, read only. The app never sees your Google password, and you can disconnect any time above, which also revokes access at Google.</span></div>
-        <div class="card"><strong>FollowUpBoss, Facebook, Zillow, Realtor.com:</strong> <span class="muted">not connected in this version. Zillow and Realtor.com leads arrive through the Gmail connection as email alerts.</span></div>
       `));
+      }
+
+      if (url.pathname === "/app/connections") {
+        return sendHtml(res, 200, page("Connections", `
+        ${head("Connections")}
+        <div class="card"><strong>Google:</strong> connected as ${esc(user.email)}<br><span class="muted">Calendar and Gmail. The app never sees your Google password. Disconnecting also revokes access at Google.</span></div>
+        <div class="card"><strong>FollowUpBoss, Facebook, Zillow, Realtor.com:</strong> <span class="muted">not connected in this version. Zillow and Realtor.com leads arrive through the Gmail connection as email alerts.</span></div>
+        <p><a href="/auth/signout">Sign out</a> · <a href="/auth/disconnect">Disconnect this Google account</a></p>
+      `));
+      }
     }
 
     return sendHtml(res, 404, page("Not found", "<p>That page does not exist.</p>"));
