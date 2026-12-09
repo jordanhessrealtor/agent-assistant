@@ -1,9 +1,1 @@
-{
-  "name": "agent-app",
-  "version": "0.1.0",
-  "private": true,
-  "description": "Agent Assistant, standalone route one build: real Google sign-in, calendar, email checks, follow-ups.",
-  "type": "module",
-  "engines": { "node": ">=18" },
-  "scripts": { "start": "node server.js" }
-}
+{"dependencies":{"pg":"^8.13.1"},"description":"Agent Assistant, standalone route one build: real Google sign-in, calendar, email checks, follow-ups.","engines":{"node":">=18"},"name":"agent-app","private":true,"scripts":{"start":"node server.js"},"type":"module","version":"0.1.0"}

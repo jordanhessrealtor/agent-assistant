@@ -1,13 +1,14 @@
 // Agent Assistant — standalone route one build.
 // Real Google sign-in (OAuth 2.0), per-user tokens stored server-side only.
 // Scopes: calendar.events + gmail.readonly + gmail.send (+ openid email profile).
-// No third-party dependencies: Node built-ins and fetch only.
+// Node built-ins and fetch, plus pg for the Postgres store when DATABASE_URL is set.
 
 import http from "node:http";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import pg from "pg";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -17,6 +18,9 @@ const CLIENT_ID = process.env.GOOGLE_CLIENT_ID || "";
 const CLIENT_SECRET = process.env.GOOGLE_CLIENT_SECRET || "";
 const SESSION_SECRET = process.env.SESSION_SECRET || crypto.randomBytes(32).toString("hex");
 const STORE_PATH = process.env.DATA_PATH || path.join(__dirname, "data.json");
+const ASSETS = {};
+const ASSET_TYPES = { "logo.webp": "image/webp", "icon-192.png": "image/png", "icon-512.png": "image/png", "apple-touch-icon.png": "image/png" };
+for (const f of Object.keys(ASSET_TYPES)) { try { ASSETS[f] = fs.readFileSync(path.join(__dirname, f)); } catch {} }
 const DEFAULT_TZ = process.env.DEFAULT_TZ || "America/Chicago";
 
 const SCOPES = [
@@ -30,7 +34,16 @@ const SCOPES = [
 ];
 
 // ---------- tiny JSON store ----------
+// When DATABASE_URL is set, the store lives in Postgres (one row, id 1) and is
+// held in memory with write-through saves, so deploys and restarts cannot wipe
+// user data. Without DATABASE_URL it falls back to the local JSON file.
+const DATABASE_URL = process.env.DATABASE_URL || "";
+let dbPool = null;
+let memStore = null;
+let dbWriteChain = Promise.resolve();
+
 function loadStore() {
+  if (dbPool) return memStore || { users: {} };
   try {
     return JSON.parse(fs.readFileSync(STORE_PATH, "utf8"));
   } catch {
@@ -38,7 +51,44 @@ function loadStore() {
   }
 }
 function saveStore(store) {
+  if (dbPool) {
+    memStore = store;
+    const snapshot = JSON.stringify(store);
+    dbWriteChain = dbWriteChain.then(async () => {
+      try {
+        await dbPool.query(
+          "INSERT INTO app_store (id, data, updated_at) VALUES (1, $1::jsonb, now()) ON CONFLICT (id) DO UPDATE SET data = EXCLUDED.data, updated_at = now()",
+          [snapshot]
+        );
+      } catch (e) {
+        console.error("saveStore: database write failed:", e.message);
+      }
+    });
+    return;
+  }
   fs.writeFileSync(STORE_PATH, JSON.stringify(store, null, 2), { mode: 0o600 });
+}
+async function initStore() {
+  if (!DATABASE_URL) return;
+  try {
+    dbPool = new pg.Pool({ connectionString: DATABASE_URL, ssl: { rejectUnauthorized: false } });
+    await dbPool.query("CREATE TABLE IF NOT EXISTS app_store (id int PRIMARY KEY, data jsonb NOT NULL, updated_at timestamptz NOT NULL DEFAULT now())");
+    const r = await dbPool.query("SELECT data FROM app_store WHERE id = 1");
+    if (r.rows.length && r.rows[0].data) {
+      memStore = r.rows[0].data;
+      console.log("store: loaded from database");
+    } else {
+      let seed = null;
+      try { seed = JSON.parse(fs.readFileSync(STORE_PATH, "utf8")); } catch {}
+      memStore = seed && seed.users ? seed : { users: {} };
+      await dbPool.query("INSERT INTO app_store (id, data) VALUES (1, $1::jsonb) ON CONFLICT (id) DO NOTHING", [JSON.stringify(memStore)]);
+      console.log("store: seeded database with " + (seed ? "the local file store" : "an empty store"));
+    }
+  } catch (e) {
+    console.error("store: database init failed, falling back to file store:", e.message);
+    dbPool = null;
+    memStore = null;
+  }
 }
 
 // ---------- sessions: signed cookie carrying the user's email ----------
@@ -77,6 +127,10 @@ function page(title, body) {
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Sora:wght@600;800&display=swap" rel="stylesheet">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<link rel="icon" type="image/png" sizes="192x192" href="/icon-192.png">
+<meta name="theme-color" content="#0a1f3c">
 <title>${esc(title)}</title>
 <style>
   :root { color-scheme: light dark; }
@@ -110,6 +164,26 @@ function page(title, body) {
   .tile.wide { grid-column: span 2; text-align: center; }
   .mailbody { white-space: pre-wrap; word-break: break-word; margin-top: 10px; font-size: 0.95rem; }
   details { margin-top: 8px; } details summary { cursor: pointer; }
+  .logo-hero { width: 110px; height: 110px; border-radius: 26px; }
+  .brandrow { display: flex; align-items: center; gap: 8px; text-decoration: none; color: inherit; font-family: "Sora", system-ui, sans-serif; font-weight: 700; }
+  .brandrow img { width: 30px; height: 30px; border-radius: 8px; }
+  .ghostwrap { display: flex; gap: 12px; align-items: stretch; margin: 12px 0; }
+  .ghostwrap .banner { flex: 1; margin: 0; }
+  .ghostwave { width: 74px; height: 74px; border-radius: 18px; align-self: center; transform-origin: 50% 85%; }
+  .ghostwave.move-wave { animation: gwave 1.4s ease-in-out; }
+  .ghostwave.move-bounce { animation: gbounce 1.1s ease-in-out; }
+  .ghostwave.move-tip { animation: gtip 1.5s ease-in-out; }
+  @keyframes gwave { 0%, 100% { transform: rotate(0); } 20% { transform: rotate(-7deg); } 45% { transform: rotate(7deg); } 70% { transform: rotate(-5deg); } }
+  @keyframes gbounce { 0%, 100% { transform: translateY(0); } 30% { transform: translateY(-11px); } 55% { transform: translateY(0); } 75% { transform: translateY(-5px); } }
+  @keyframes gtip { 0%, 100% { transform: rotate(0) translateY(0); } 30%, 60% { transform: rotate(11deg) translateY(2px); } 80% { transform: rotate(-3deg); } }
+  @media (prefers-reduced-motion: reduce) { .ghostwave { animation: none !important; } }
+  .calgrid { display: grid; grid-template-columns: repeat(7, 1fr); gap: 4px; margin: 10px 0; }
+  .caldow { text-align: center; font-size: 0.75rem; opacity: 0.65; padding: 2px 0; }
+  .calcell { position: relative; display: block; text-align: center; padding: 9px 0 7px; border: 1px solid rgba(127,127,127,0.3); border-radius: 9px; text-decoration: none; color: inherit; font-weight: 600; }
+  .calcell.empty { border: none; }
+  .calcell.today { border-color: #1a73e8; }
+  .calcell.sel { background: #1a73e8; color: #fff; }
+  .caln { position: absolute; top: 2px; right: 5px; font-size: 0.68rem; font-weight: 700; opacity: 0.85; }
   .stlogo { font-family: "Sora", system-ui, sans-serif; font-weight: 800; font-size: 1.65rem; letter-spacing: -0.5px; color: #0b5cad; }
   .stlogo span { color: #57b6e5; }
   .back { text-decoration: none; font-size: 0.95rem; }
@@ -430,6 +504,9 @@ async function runPushCheck(store) {
         user.notified_candidates[c.id] = new Date(now).toISOString();
       }
     }
+    for (const id of [...(user.flow_done || [])]) {
+      try { await markRead(store, user, id); user.flow_done = user.flow_done.filter((x) => x !== id); } catch {}
+    }
     const win = oooWindow(user);
     if (win && now >= win.startMs && now <= win.endMs) {
       try { await oooPass(store, user, win, now); } catch {}
@@ -482,6 +559,20 @@ async function todayEvents(store, user) {
   });
   const data = await googleGet(store, user, `https://www.googleapis.com/calendar/v3/calendars/primary/events?${params}`);
   return data.items || [];
+}
+async function monthEvents(store, user, y, mo) {
+  const start = new Date(Date.UTC(y, mo - 1, 1) - 2 * 86400000);
+  const end = new Date(Date.UTC(y, mo, 1) + 2 * 86400000);
+  const params = new URLSearchParams({ timeMin: start.toISOString(), timeMax: end.toISOString(), singleEvents: "true", orderBy: "startTime", timeZone: DEFAULT_TZ, maxResults: "250" });
+  const data = await googleGet(store, user, `https://www.googleapis.com/calendar/v3/calendars/primary/events?${params}`);
+  const fmt = new Intl.DateTimeFormat("en-CA", { timeZone: DEFAULT_TZ, year: "numeric", month: "2-digit", day: "2-digit" });
+  const byDay = {};
+  for (const ev of data.items || []) {
+    const key = ev.start?.date || (ev.start?.dateTime ? fmt.format(new Date(ev.start.dateTime)) : "");
+    if (!key) continue;
+    (byDay[key] = byDay[key] || []).push(ev);
+  }
+  return byDay;
 }
 async function inboxHighlights(store, user) {
   const list = await googleGet(store, user, "https://gmail.googleapis.com/gmail/v1/users/me/messages?maxResults=10");
@@ -841,6 +932,7 @@ const server = http.createServer(async (req, res) => {
       const configured = Boolean(CLIENT_ID && CLIENT_SECRET);
       return sendHtml(res, 200, page("Agent Assistant", `
         <div class="auth">
+        <img class="logo-hero" src="/logo.webp" alt="Agent Assistant logo">
         <p class="brand">Agent <span class="accent">Assistant</span></p>
         <p class="tagline">The real estate agent's perfect assistant.</p>
         ${configured
@@ -878,6 +970,7 @@ const server = http.createServer(async (req, res) => {
         candidates: existing.candidates || [],
         suggestions: existing.suggestions || {},
         flow_skips: existing.flow_skips || [],
+        flow_done: existing.flow_done || [],
         push_subs: existing.push_subs || [],
         notified_followups: existing.notified_followups || {},
         notified_candidates: existing.notified_candidates || {},
@@ -913,6 +1006,15 @@ const server = http.createServer(async (req, res) => {
     if (url.pathname === "/sw.js") {
       res.writeHead(200, { "Content-Type": "application/javascript", "Cache-Control": "no-cache" });
       return res.end(SW_CODE);
+    }
+    const assetName = url.pathname.slice(1);
+    if (ASSETS[assetName]) {
+      res.writeHead(200, { "Content-Type": ASSET_TYPES[assetName], "Cache-Control": "public, max-age=86400" });
+      return res.end(ASSETS[assetName]);
+    }
+    if (url.pathname === "/manifest.webmanifest") {
+      res.writeHead(200, { "Content-Type": "application/manifest+json", "Cache-Control": "no-cache" });
+      return res.end(JSON.stringify({ name: "Agent Assistant", short_name: "Agent Assistant", start_url: "/app", scope: "/", display: "standalone", background_color: "#0a1f3c", theme_color: "#0a1f3c", icons: [{ src: "/icon-192.png", sizes: "192x192", type: "image/png", purpose: "any" }, { src: "/icon-512.png", sizes: "512x512", type: "image/png", purpose: "any" }] }));
     }
     if (url.pathname === "/api/push/vapid") {
       res.writeHead(200, { "Content-Type": "application/json" });
@@ -1067,7 +1169,11 @@ const server = http.createServer(async (req, res) => {
           const msg = await getFullMessage(store, user, mid);
           await sendGmailReply(store, user, msg, text);
           if (user.suggestions) delete user.suggestions[mid];
-          if (backFlow) await markRead(store, user, mid).catch(() => {});
+          if (backFlow) {
+            if (!user.flow_done) user.flow_done = [];
+            if (!user.flow_done.includes(mid)) user.flow_done.push(mid);
+            await markRead(store, user, mid).catch(() => {});
+          }
           saveStore(store);
         } catch {
           // Leave the suggestion in place so the user can retry.
@@ -1081,13 +1187,65 @@ const server = http.createServer(async (req, res) => {
       if (user.suggestions && mid) { delete user.suggestions[mid]; saveStore(store); }
       return redirect(res, "/app/emails");
     }
+    if (url.pathname === "/api/emails/reply" && req.method === "POST") {
+      const body = await readBody(req);
+      const mid = (body.get("mid") || "").trim();
+      const text = (body.get("body") || "").trim();
+      if (mid && text) {
+        try {
+          const msg = await getFullMessage(store, user, mid);
+          await sendGmailReply(store, user, msg, text);
+          if (!user.flow_done) user.flow_done = [];
+          if (!user.flow_done.includes(mid)) user.flow_done.push(mid);
+          if (user.suggestions) delete user.suggestions[mid];
+          user.scan_cache = null;
+          await markRead(store, user, mid).catch(() => {});
+          saveStore(store);
+        } catch {}
+      }
+      return redirect(res, `/app/emails#mail-${mid}`);
+    }
+    if (url.pathname === "/api/emails/skip" && req.method === "POST") {
+      const body = await readBody(req);
+      const mid = (body.get("mid") || "").trim();
+      if (mid) {
+        if (!user.flow_skips) user.flow_skips = [];
+        if (!user.flow_skips.includes(mid)) user.flow_skips.push(mid);
+        user.scan_cache = null;
+        saveStore(store);
+      }
+      return redirect(res, "/app/emails");
+    }
+    if (url.pathname === "/api/emails/unskip" && req.method === "POST") {
+      const body = await readBody(req);
+      const mid = (body.get("mid") || "").trim();
+      if (mid && user.flow_skips) { user.flow_skips = user.flow_skips.filter((x) => x !== mid); user.scan_cache = null; saveStore(store); }
+      return redirect(res, "/app/emails");
+    }
+    if (url.pathname === "/api/emails/read" && req.method === "POST") {
+      const body = await readBody(req);
+      const mid = (body.get("mid") || "").trim();
+      if (mid) {
+        if (!user.flow_done) user.flow_done = [];
+        if (!user.flow_done.includes(mid)) user.flow_done.push(mid);
+        if (user.flow_skips) user.flow_skips = user.flow_skips.filter((x) => x !== mid);
+        user.scan_cache = null;
+        await markRead(store, user, mid).catch(() => {});
+        saveStore(store);
+      }
+      return redirect(res, "/app/emails");
+    }
     if (url.pathname === "/api/flow/done" && req.method === "POST") {
       const body = await readBody(req);
       const mid = (body.get("mid") || "").trim();
       if (mid) {
-        await markRead(store, user, mid).catch(() => {});
+        if (!user.flow_done) user.flow_done = [];
+        if (!user.flow_done.includes(mid)) user.flow_done.push(mid);
+        if (user.flow_done.length > 200) user.flow_done = user.flow_done.slice(-200);
+        if (user.flow_skips) user.flow_skips = user.flow_skips.filter((x) => x !== mid);
         if (user.suggestions) delete user.suggestions[mid];
         saveStore(store);
+        await markRead(store, user, mid).catch(() => {});
       }
       return redirect(res, "/app/flow");
     }
@@ -1110,8 +1268,15 @@ const server = http.createServer(async (req, res) => {
       let events = [], emails = [], candidates = [], dataError = "";
       if (needsData) {
         try {
-          [events, emails] = await Promise.all([todayEvents(store, user), inboxHighlights(store, user)]);
-          candidates = await emailEventCandidates(store, user).catch(() => []);
+          const cache = user.scan_cache;
+          if (cache && Date.now() - cache.at < 180000 && Array.isArray(cache.emails)) {
+            events = cache.events || []; emails = cache.emails; candidates = cache.candidates || [];
+          } else {
+            [events, emails] = await Promise.all([todayEvents(store, user), inboxHighlights(store, user)]);
+            candidates = await emailEventCandidates(store, user).catch(() => []);
+            user.scan_cache = { at: Date.now(), events, emails, candidates };
+            saveStore(store);
+          }
         } catch (e) {
           dataError = String(e.message || e);
         }
@@ -1153,9 +1318,10 @@ const server = http.createServer(async (req, res) => {
         notes.push({ href: `/app/emails#mail-${esc(m.id)}`, title: `New email from ${senderName(m.from)}`, sub: m.subject });
       }
       const head = (title) => `
-        <p><a class="back" href="/app">&larr; Home</a></p>
+        <p class="row"><a class="back" href="/app">&larr; Home</a><a class="brandrow" href="/app"><img src="/logo.webp" alt="">Agent Assistant</a></p>
         <h1>${title}</h1>`;
-      const errCard = dataError ? `<div class="card"><strong>Could not load Google data.</strong><br><span class="muted">${esc(dataError)}</span><br><span class="muted">If this keeps happening, disconnect and sign in again so Google renews access.</span></div>` : "";
+      const quotaHit = /quota|rate_limit|rate limit|429/i.test(dataError);
+      const errCard = dataError ? `<div class="card"><strong>${quotaHit ? "Google needs a breather." : "Could not load Google data."}</strong><br><span class="muted">${quotaHit ? "Google is asking the app to slow down for a minute. Your mail is fine, wait a moment and refresh. No need to sign in again." : esc(dataError.slice(0, 300))}</span></div>` : "";
 
       if (url.pathname === "/app") {
         const badge = (n) => (n > 0 ? `<span class="badge">${n}</span>` : "");
@@ -1164,7 +1330,7 @@ const server = http.createServer(async (req, res) => {
         <h1>Today</h1>
         <p class="muted">Signed in as ${esc(user.name || user.email)}. <a href="/auth/signout">Sign out</a></p>
         ${errCard}
-        ${notes.length ? `<a class="banner" href="${notes[0].href}"><span class="btitle">${esc(notes[0].title)}</span><br><span class="muted">${esc(notes[0].sub)}</span>${notes.length > 1 ? `<br><span class="muted">+${notes.length - 1} more waiting</span>` : ""}</a>` : `<div class="banner allclear"><span class="btitle">All caught up</span><br><span class="muted">Nothing needs you right now.</span></div>`}
+        ${notes.length ? `<div class="ghostwrap"><img class="ghostwave" id="ghost" src="/logo.webp" alt="Your assistant"><a class="banner" href="${notes[0].href}"><span class="btitle">${esc(notes[0].title)}</span><br><span class="muted">${esc(notes[0].sub)}</span>${notes.length > 1 ? `<br><span class="muted">+${notes.length - 1} more waiting</span>` : ""}</a></div><script>(function () { var g = document.getElementById("ghost"); if (!g) return; if (window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches) return; var moves = ["move-wave", "move-bounce", "move-tip"]; function play() { var m = moves[Math.floor(Math.random() * moves.length)]; g.classList.remove("move-wave", "move-bounce", "move-tip"); void g.offsetWidth; g.classList.add(m); setTimeout(play, 2600 + Math.random() * 3400); } setTimeout(play, 700); })();</script>` : `<div class="banner allclear"><span class="btitle">All caught up</span><br><span class="muted">Nothing needs you right now.</span></div>`}
         <p><a class="btn ${notes.length ? "primary" : ""}" href="/app/notifications">🔔 Notifications${notes.length ? ` · ${notes.length} waiting` : ""}</a></p>
         <div class="tiles">
           <a class="tile" href="/app/emails">${badge(candidates.length)}<div class="tic">📧</div><div class="tname">Emails</div><div class="tsub">${candidates.length ? `${candidates.length} waiting on your answer` : "Invites and scheduling offers"}</div></a>
@@ -1189,6 +1355,9 @@ const server = http.createServer(async (req, res) => {
       }
 
       if (url.pathname === "/app/emails") {
+        const skipSet = new Set(user.flow_skips || []);
+        const activeMail = emails.filter((m) => !skipSet.has(m.id));
+        const skippedMail = emails.filter((m) => skipSet.has(m.id));
         return sendHtml(res, 200, page("Emails", `
         ${head("Emails")}
         ${errCard}
@@ -1200,7 +1369,7 @@ const server = http.createServer(async (req, res) => {
           <form class="inline" method="post" action="/api/calendar/dismiss"><input type="hidden" name="cid" value="${esc(c.id)}"><button class="btn" type="submit">No</button></form></div>`).join("")}` : `<p class="muted">Nothing waiting on your answer.</p>`}
         <h2>Email checks</h2>
         ${!user.ai_key ? `<div class="card"><strong>Suggested replies and email summaries need Claude.</strong><br><span class="muted">Connect your Claude account with an API key and both switch on.</span><br><a href="/app/connections">Set it up on Connections</a></div>` : ""}
-        ${emails.length ? emails.map((m) => {
+        ${activeMail.length ? activeMail.map((m) => {
           const s = (user.suggestions || {})[m.id];
           const suggestUi = user.ai_key
             ? `<form class="inline" method="post" action="/api/ai/suggest"><input type="hidden" name="mid" value="${esc(m.id)}"><button class="btn" type="submit">Suggest a reply</button></form>`
@@ -1208,17 +1377,51 @@ const server = http.createServer(async (req, res) => {
           const card = !s ? "" : s.error
             ? `<div class="card"><strong>Suggested reply did not work.</strong><br><span class="muted">${esc(s.error)}</span></div>`
             : `<div class="card">${s.action ? `<strong>Suggested move:</strong> ${esc(s.action)}<br>` : ""}<form method="post" action="/api/ai/send"><input type="hidden" name="mid" value="${esc(m.id)}"><textarea name="body" rows="7">${esc(s.draft)}</textarea><button class="btn primary" type="submit">Send reply</button></form><form class="inline" method="post" action="/api/ai/dismiss"><input type="hidden" name="mid" value="${esc(m.id)}"><button class="btn" type="submit">Dismiss</button></form></div>`;
-          return `<div class="card" id="mail-${esc(m.id)}"><strong>${m.unread ? "New · " : ""}${esc(m.subject)}</strong><br><span class="muted">${esc(senderName(m.from))}${fmtMailDate(m.date) ? ` · ${esc(fmtMailDate(m.date))}` : ""}</span>${suggestUi ? `<br>${suggestUi}` : ""}${card}</div>`;
-        }).join("") : `<p class="muted">No recent email.</p>`}
+          const replyUi = `<div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px"><button class="btn" type="button" data-replybtn="replybox-${esc(m.id)}">Reply</button><form method="post" action="/api/emails/skip" style="margin:0"><input type="hidden" name="mid" value="${esc(m.id)}"><button class="btn" type="submit">Skip</button></form><form method="post" action="/api/emails/read" style="margin:0"><input type="hidden" name="mid" value="${esc(m.id)}"><button class="btn" type="submit">Mark as read</button></form></div><div id="replybox-${esc(m.id)}" style="display:none"><form method="post" action="/api/emails/reply"><input type="hidden" name="mid" value="${esc(m.id)}"><textarea name="body" rows="4" id="reply-${esc(m.id)}" placeholder="Type a reply, or tap Speak and talk"></textarea><button class="btn" type="button" data-mic="reply-${esc(m.id)}">🎤 Speak</button> <button class="btn primary" type="submit">Send reply</button></form></div>`;
+          return `<div class="card" id="mail-${esc(m.id)}"><strong>${m.unread ? "New · " : ""}${esc(m.subject)}</strong><br><span class="muted">${esc(senderName(m.from))}${fmtMailDate(m.date) ? ` · ${esc(fmtMailDate(m.date))}` : ""}</span>${suggestUi ? `<br>${suggestUi}` : ""}${card}${replyUi}</div>`;
+        }).join("") : `<p class="muted">${emails.length ? "Everything left is skipped for now." : "No recent email."}</p>`}
+        ${skippedMail.length ? `<h3>Skipped for now (${skippedMail.length})</h3>${skippedMail.map((m) => `<div class="card"><strong>${esc(m.subject)}</strong><br><span class="muted">${esc(senderName(m.from))}</span><br><form class="inline" method="post" action="/api/emails/unskip"><input type="hidden" name="mid" value="${esc(m.id)}"><button class="btn" type="submit">Unskip</button></form></div>`).join("")}` : ""}
+        <script>
+        document.querySelectorAll("[data-replybtn]").forEach(function (b) { b.addEventListener("click", function () { var box = document.getElementById(b.getAttribute("data-replybtn")); if (!box) return; box.style.display = box.style.display === "none" ? "block" : "none"; if (box.style.display === "block") { var ta = box.querySelector("textarea"); if (ta) ta.focus(); } }); });
+        document.querySelectorAll("[data-mic]").forEach(function (btn) { var SR = window.SpeechRecognition || window.webkitSpeechRecognition; if (!SR) { btn.style.display = "none"; return; } btn.addEventListener("click", function () { var ta = document.getElementById(btn.getAttribute("data-mic")); if (!ta) return; var rec = new SR(); rec.lang = "en-US"; rec.interimResults = false; btn.textContent = "Listening, tap to stop"; rec.onresult = function (ev) { var t = ""; for (var i = 0; i < ev.results.length; i++) { t += ev.results[i][0].transcript; } ta.value = (ta.value ? ta.value.replace(/\s+$/, "") + " " : "") + t; ta.focus(); }; var done = function () { btn.textContent = "🎤 Speak"; }; rec.onend = done; rec.onerror = done; try { rec.start(); } catch (e) {} }); });
+        </script>
       `));
       }
 
       if (url.pathname === "/app/calendar") {
+        const tzFmt = new Intl.DateTimeFormat("en-CA", { timeZone: DEFAULT_TZ, year: "numeric", month: "2-digit", day: "2-digit" });
+        const todayKey = tzFmt.format(new Date());
+        const mParam = (url.searchParams.get("m") || "").match(/^(\d{4})-(\d{2})$/);
+        const cy = mParam ? Number(mParam[1]) : Number(todayKey.slice(0, 4));
+        const cm = mParam ? Number(mParam[2]) : Number(todayKey.slice(5, 7));
+        const selDay = /^(\d{4})-(\d{2})-(\d{2})$/.test(url.searchParams.get("d") || "") ? url.searchParams.get("d") : todayKey;
+        let byDay = {}, calError = "";
+        try { byDay = await monthEvents(store, user, cy, cm); } catch (e) { calError = /quota|rate_limit|rate limit|429/i.test(String(e.message || e)) ? "Google is asking the app to slow down, so the month view could not load. Try again in a minute." : "The month view could not load."; }
+        const monthName = new Date(Date.UTC(cy, cm - 1, 1)).toLocaleDateString("en-US", { month: "long", year: "numeric", timeZone: "UTC" });
+        const pmD = new Date(Date.UTC(cy, cm - 2, 1)); const nmD = new Date(Date.UTC(cy, cm, 1));
+        const pKey = `${pmD.getUTCFullYear()}-${String(pmD.getUTCMonth() + 1).padStart(2, "0")}`;
+        const nKey = `${nmD.getUTCFullYear()}-${String(nmD.getUTCMonth() + 1).padStart(2, "0")}`;
+        const firstDow = new Date(Date.UTC(cy, cm - 1, 1)).getUTCDay();
+        const daysInMonth = new Date(Date.UTC(cy, cm, 0)).getUTCDate();
+        let cells = "";
+        for (let i = 0; i < firstDow; i++) cells += `<span class="calcell empty"></span>`;
+        for (let d = 1; d <= daysInMonth; d++) {
+          const key = `${cy}-${String(cm).padStart(2, "0")}-${String(d).padStart(2, "0")}`;
+          const n = (byDay[key] || []).length;
+          cells += `<a class="calcell${key === todayKey ? " today" : ""}${key === selDay ? " sel" : ""}" href="/app/calendar?m=${cy}-${String(cm).padStart(2, "0")}&d=${key}">${d}${n ? `<span class="caln">${n}</span>` : ""}</a>`;
+        }
+        const dayEvents = byDay[selDay] || [];
+        const selLabel = new Date(selDay + "T12:00:00Z").toLocaleDateString("en-US", { weekday: "long", month: "long", day: "numeric", timeZone: "UTC" });
         return sendHtml(res, 200, page("Calendar", `
         ${head("Calendar")}
         ${errCard}
         <h2>Calendar today</h2>
         ${events.length ? `<ul>${events.map((ev) => `<li><strong>${esc(fmtTime(ev))}</strong> ${esc(ev.summary || "(no title)")}${ev.location ? ` <span class="muted">${esc(ev.location)}</span>` : ""}</li>`).join("")}</ul>` : `<p class="muted">Nothing on the calendar today.</p>`}
+        <h2>Full calendar</h2>
+        <p><a class="btn" href="https://calendar.google.com/calendar/r" target="_blank" rel="noopener">Open in Google Calendar</a></p>
+        <div class="row"><a class="back" href="/app/calendar?m=${pKey}">&larr; Prev</a><strong>${esc(monthName)}</strong><a class="back" href="/app/calendar?m=${nKey}">Next &rarr;</a></div>
+        <div class="calgrid"><span class="caldow">Su</span><span class="caldow">Mo</span><span class="caldow">Tu</span><span class="caldow">We</span><span class="caldow">Th</span><span class="caldow">Fr</span><span class="caldow">Sa</span>${cells}</div>
+        ${calError ? `<div class="card"><span class="muted">${esc(calError)}</span></div>` : `<h3>${esc(selLabel)}</h3>${dayEvents.length ? `<ul>${dayEvents.map((ev) => `<li><strong>${esc(fmtTime(ev))}</strong> ${esc(ev.summary || "(no title)")}${ev.location ? ` <span class="muted">${esc(ev.location)}</span>` : ""}</li>`).join("")}</ul>` : `<p class="muted">Nothing that day.</p>`}`}
         ${autoAdded.length ? `<h2>Added for you</h2>
         ${autoAdded.map((c) => `<div class="card"><strong>${esc(plain(c.title))}</strong><br><span class="muted">${esc(c.label)} · ${esc(c.note || "Added to your calendar.")}</span></div>`).join("")}` : ""}
       `));
@@ -1359,14 +1562,16 @@ const server = http.createServer(async (req, res) => {
         let unread = [], flowError = "";
         try { unread = await unreadMessages(store, user); } catch (e) { flowError = String(e.message || e); }
         const skips = user.flow_skips || [];
-        const queue = unread.filter((m) => !skips.includes(m.id));
+        const doneIds = user.flow_done || [];
+        const queue = unread.filter((m) => !skips.includes(m.id) && !doneIds.includes(m.id));
+        const handledHere = unread.filter((m) => doneIds.includes(m.id)).length;
         let inner = "";
         if (flowError) {
           inner = `<div class="card"><strong>Could not load your unread email.</strong><br><span class="muted">${esc(flowError)}</span></div>`;
         } else if (!unread.length) {
           inner = `<div class="card"><strong>Inbox clear.</strong><br><span class="muted">No unread emails. Nice work.</span></div>`;
         } else if (!queue.length) {
-          inner = `<div class="card"><strong>That is everything for now.</strong><br><span class="muted">You skipped ${skips.length} email${skips.length === 1 ? "" : "s"} in this pass.</span><br><form class="inline" method="post" action="/api/flow/reset"><button class="btn" type="submit">Review the skipped ones</button></form></div>`;
+          inner = `<div class="card"><strong>That is everything.</strong><br><span class="muted">You have opened and dealt with every unread email in this pass${handledHere ? ` (${handledHere} handled)` : ""}${skips.length ? `, with ${skips.length} skipped` : ""}. Anything still marked unread in Gmail catches up shortly.</span>${skips.length ? `<br><form class="inline" method="post" action="/api/flow/reset"><button class="btn" type="submit">Review the skipped ones</button></form>` : ""}</div>`;
         } else {
           const cur = queue[0];
           let full = null;
@@ -1395,7 +1600,7 @@ const server = http.createServer(async (req, res) => {
             ? `<div class="card"><strong>Suggested reply did not work.</strong><br><span class="muted">${esc(s.error)}</span></div>`
             : `<div class="card">${s.action ? `<strong>Suggested move:</strong> ${esc(s.action)}<br>` : ""}<form method="post" action="/api/ai/send"><input type="hidden" name="mid" value="${esc(cur.id)}"><input type="hidden" name="back" value="flow"><textarea name="body" rows="7">${esc(s.draft)}</textarea><button class="btn primary" type="submit">Send reply and next</button></form><form class="inline" method="post" action="/api/ai/dismiss"><input type="hidden" name="mid" value="${esc(cur.id)}"><button class="btn" type="submit">Dismiss draft</button></form></div>`;
           inner = `
-        <p class="muted">${queue.length} to go in this pass · ${unread.length} unread total</p>
+        <p class="muted">${queue.length === 1 ? "Last email in this pass" : `${queue.length} to go in this pass`} · ${unread.length} unread total</p>
         <div class="card"><strong>${esc(cur.subject)}</strong><br><span class="muted">${esc(senderName(cur.from))}${fmtMailDate(cur.date) ? ` · ${esc(fmtMailDate(cur.date))}` : ""}</span>
         ${bodyHtml}</div>
         ${suggestUi}
@@ -1430,7 +1635,9 @@ const server = http.createServer(async (req, res) => {
   }
 });
 
-server.listen(PORT, () => {
-  console.log(`agent-app listening on ${BASE_URL} (port ${PORT})`);
-  if (!CLIENT_ID) console.log("GOOGLE_CLIENT_ID is not set: sign-in is disabled until it is configured.");
+initStore().then(() => {
+  server.listen(PORT, () => {
+    console.log(`agent-app listening on ${BASE_URL} (port ${PORT})`);
+    if (!CLIENT_ID) console.log("GOOGLE_CLIENT_ID is not set: sign-in is disabled until it is configured.");
+  });
 });
