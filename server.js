@@ -31,11 +31,12 @@ const SCOPES = [
   "https://www.googleapis.com/auth/gmail.readonly",
   "https://www.googleapis.com/auth/gmail.send",
   "https://www.googleapis.com/auth/drive.readonly",
+  "https://www.googleapis.com/auth/drive.file",
 ];
 
 const MS_CLIENT_ID = process.env.MICROSOFT_CLIENT_ID || "";
 const MS_CLIENT_SECRET = process.env["MICROSOFT_" + "CLIENT_SECRET"] || "";
-const MS_SCOPES = "openid profile email offline_access User.Read Mail.ReadWrite Mail.Send Calendars.ReadWrite Files.Read";
+const MS_SCOPES = "openid profile email offline_access User.Read Mail.ReadWrite Mail.Send Calendars.ReadWrite Files.ReadWrite";
 
 // ---------- tiny JSON store ----------
 // When DATABASE_URL is set, the store lives in Postgres (one row, id 1) and is
@@ -1232,6 +1233,50 @@ async function sendGmailNew(store, user, to, subject, bodyText) {
   if (!r.ok) throw new Error(`gmail send failed: ${r.status}`);
   return r.json().catch(() => ({}));
 }
+// Every lead gets a documents folder in the user's Drive or OneDrive,
+// inside one parent folder called "Agent Assistant Leads". Creation is
+// best effort: if the provider refuses (for example an older connection
+// that predates the write scope), the lead still saves, just with no folder.
+async function googleCreateFolder(store, user, name, parentId) {
+  const payload = { name, mimeType: "application/vnd.google-apps.folder" };
+  if (parentId) payload.parents = [parentId];
+  const f = await googlePost(store, user, "https://www.googleapis.com/drive/v3/files?fields=id,webViewLink", payload);
+  return { id: f.id, url: f.webViewLink || "" };
+}
+async function googleFindFolder(store, user, name) {
+  const q = `name='${name.replace(/'/g, "\\'")}' and mimeType='application/vnd.google-apps.folder' and trashed=false`;
+  const data = await googleGet(store, user, "https://www.googleapis.com/drive/v3/files?q=" + encodeURIComponent(q) + "&fields=files(id,webViewLink)&pageSize=1");
+  const f = (data.files || [])[0];
+  return f ? { id: f.id, url: f.webViewLink || "" } : null;
+}
+async function msCreateFolder(store, user, name, parentId) {
+  const url = parentId ? `https://graph.microsoft.com/v1.0/me/drive/items/${encodeURIComponent(parentId)}/children` : "https://graph.microsoft.com/v1.0/me/drive/root/children";
+  const f = await graphReq(store, user, "POST", url, { name, folder: {}, "@microsoft.graph.conflictBehavior": "fail" });
+  return { id: f.id, url: f.webUrl || "" };
+}
+async function msFindFolder(store, user, name) {
+  const data = await graphReq(store, user, "GET", "https://graph.microsoft.com/v1.0/me/drive/root/search(q='" + encodeURIComponent(name.replace(/'/g, "''")) + "')?$top=10&$select=id,name,webUrl,folder").catch(() => ({ value: [] }));
+  const f = (data.value || []).find((x) => x.folder && x.name === name);
+  return f ? { id: f.id, url: f.webUrl || "" } : null;
+}
+async function ensureLeadFolder(store, user, contact) {
+  if (!contact || contact.folder_id) return false;
+  const prov = providerFor(user, "files");
+  if (!prov) return false;
+  try {
+    if (!user.leads_folder_id) {
+      const parentName = "Agent Assistant Leads";
+      const found = prov === "microsoft" ? await msFindFolder(store, user, parentName) : await googleFindFolder(store, user, parentName);
+      const parent = found || (prov === "microsoft" ? await msCreateFolder(store, user, parentName, null) : await googleCreateFolder(store, user, parentName, null));
+      user.leads_folder_id = parent.id;
+      user.leads_folder_url = parent.url;
+    }
+    const made = prov === "microsoft" ? await msCreateFolder(store, user, contact.name, user.leads_folder_id) : await googleCreateFolder(store, user, contact.name, user.leads_folder_id);
+    contact.folder_id = made.id;
+    contact.folder_url = made.url;
+    return true;
+  } catch { return false; }
+}
 function parseContactsImport(text) {
   const out = [];
   const t = String(text || "");
@@ -1561,15 +1606,24 @@ const server = http.createServer(async (req, res) => {
     }
     if (url.pathname === "/api/contacts/add" && req.method === "POST") {
       const body = await readBody(req);
-      addContact(user, { name: body.get("name"), phone: body.get("phone"), email: body.get("email"), source: body.get("source"), note: body.get("note") });
+      const added = addContact(user, { name: body.get("name"), phone: body.get("phone"), email: body.get("email"), source: body.get("source"), note: body.get("note") });
       saveStore(store);
+      if (added.created) { await ensureLeadFolder(store, user, added.contact); saveStore(store); }
       return redirect(res, "/app/leads");
+    }
+    if (url.pathname === "/api/contacts/folder" && req.method === "POST") {
+      const body = await readBody(req);
+      const c = contactsOf(user).find((x) => x.id === body.get("id"));
+      if (c) { await ensureLeadFolder(store, user, c); saveStore(store); }
+      return redirect(res, "/app/leads" + (c && c.stage === "purchased" ? "?view=past" : ""));
     }
     if (url.pathname === "/api/contacts/import" && req.method === "POST") {
       const body = await readBody(req);
       const recs = parseContactsImport(body.get("text") || "");
-      for (const r of recs.slice(0, 500)) addContact(user, r);
+      const created = [];
+      for (const r of recs.slice(0, 500)) { const a = addContact(user, r); if (a.created) created.push(a.contact); }
       saveStore(store);
+      if (created.length) (async () => { for (const c of created) { if (await ensureLeadFolder(store, user, c)) saveStore(store); } })().catch(() => {});
       return redirect(res, "/app/leads");
     }
     if (url.pathname === "/api/contacts/edit" && req.method === "POST") {
@@ -2056,6 +2110,7 @@ const server = http.createServer(async (req, res) => {
           ${c.stage === "purchased" && c.purchased_at ? `<br><span class="muted">Purchased ${esc(new Date(c.purchased_at).toLocaleDateString("en-US", { timeZone: DEFAULT_TZ }))}</span>` : ""}
           <div class="acts">
             ${c.phone ? `<a class="btn" href="sms:${esc(c.phone)}">Text</a>` : ""}
+            ${c.folder_url ? `<a class="btn" href="${esc(c.folder_url)}" target="_blank" rel="noopener">📁 Folder</a>` : `<form class="ifl" method="post" action="/api/contacts/folder"><input type="hidden" name="id" value="${c.id}"><button class="btn" type="submit">Create folder</button></form>`}
             ${c.is_new ? `<form class="ifl" method="post" action="/api/contacts/contacted"><input type="hidden" name="id" value="${c.id}"><button class="btn" type="submit">Mark contacted</button></form>` : ""}
             ${c.is_new ? `<form class="ifl" method="post" action="/api/contacts/dismiss"><input type="hidden" name="id" value="${c.id}"><button class="btn" type="submit">Dismiss</button></form>` : ""}
           </div>
@@ -2170,7 +2225,7 @@ const server = http.createServer(async (req, res) => {
               ["Commission after referral", net],
               ["Your share (" + split + "%)", share]
             ];
-            $("cc-out").innerHTML = rows.map(function (r, i) { return "<div style=\"display:flex;justify-content:space-between;padding:6px 0;" + (i === rows.length - 1 ? "font-weight:700;font-size:1.1rem;border-top:1px solid #eadfce;margin-top:6px;padding-top:10px" : "") + "\"><span>" + r[0] + "</span><span>" + money(r[1]) + "</span></div>"; }).join("") + "<p class=\"muted\" style=\"margin-top:10px;font-size:0.9rem\">Recommended: put 30% of your share aside for taxes, about " + money(taxAmt) + " on this deal.</p>";
+            $("cc-out").innerHTML = rows.map(function (r, i) { return "<div style='display:flex;justify-content:space-between;padding:6px 0;" + (i === rows.length - 1 ? "font-weight:700;font-size:1.1rem;border-top:1px solid #eadfce;margin-top:6px;padding-top:10px" : "") + "'><span>" + r[0] + "</span><span>" + money(r[1]) + "</span></div>"; }).join("") + "<p class='muted' style='margin-top:10px;font-size:0.9rem'>Recommended: put 30% of your share aside for taxes, about " + money(taxAmt) + " on this deal.</p>";
           }
           ["cc-price", "cc-rate", "cc-refpct", "cc-split", "cc-refmode"].forEach(function (id) { var el = $(id); el.addEventListener("input", calc); el.addEventListener("change", calc); });
           calc();
