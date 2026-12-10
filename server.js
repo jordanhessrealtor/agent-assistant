@@ -1300,6 +1300,7 @@ function queuePendingEmail(user, contact, kind, why) {
   contact[flag] = "pending";
   return true;
 }
+const CONFIRM2_JS = `<script>document.addEventListener("click", function (ev) { var t = ev.target; if (!t || !t.closest) return; var form = t.closest("form[data-confirm2]"); if (!form) return; var btn = form.querySelector("button[type=submit]"); if (!btn || (t !== btn && !btn.contains(t))) return; if (form.getAttribute("data-armed") === "1") return; ev.preventDefault(); form.setAttribute("data-armed", "1"); var old = btn.textContent; btn.textContent = "Tap again to confirm"; setTimeout(function () { form.removeAttribute("data-armed"); btn.textContent = old; }, 3000); });</script>`;
 function parseContactsImport(text) {
   const out = [];
   const t = String(text || "");
@@ -2452,7 +2453,7 @@ const server = http.createServer(async (req, res) => {
           <details><summary>Edit</summary><form method="post" action="/api/contacts/edit"><input type="hidden" name="id" value="${c.id}"><input type="text" name="name" value="${esc(c.name)}"><input type="tel" name="phone" value="${esc(c.phone)}" placeholder="Phone"><input type="email" name="email" value="${esc(c.email)}" placeholder="Email"><input type="text" name="source" value="${esc(c.source)}" placeholder="Where they came from"><input type="text" name="note" value="${esc(c.note)}" placeholder="What they asked about"><button class="btn primary" type="submit">Save changes</button></form></details>
           <div class="acts">
             <form class="ifl" method="post" action="/api/contacts/stage"><input type="hidden" name="id" value="${c.id}"><select name="stage">${stageOptions(c)}</select> <button class="btn" type="submit">Set stage</button></form>
-            <form class="ifl" method="post" action="/api/contacts/delete" onsubmit="return confirm('Delete this person and their follow-ups for good?')"><input type="hidden" name="id" value="${c.id}"><button class="btn" type="submit">Delete</button></form>
+            <form class="ifl" method="post" action="/api/contacts/delete" data-confirm2="1"><input type="hidden" name="id" value="${c.id}"><button class="btn" type="submit">Delete</button></form>
           </div>
         </div>`;
         return sendApp(page("Leads", `
@@ -2515,6 +2516,7 @@ const server = http.createServer(async (req, res) => {
         var fi = document.getElementById("imp-file");
         if (fi) { fi.addEventListener("change", function () { var f = fi.files && fi.files[0]; if (!f) return; var r = new FileReader(); r.onload = function () { document.getElementById("imp-text").value = String(r.result || ""); }; r.readAsText(f); }); }
         </script>
+        ${CONFIRM2_JS}
       `));
       }
 
@@ -2583,7 +2585,7 @@ const server = http.createServer(async (req, res) => {
         const driveName = filesProv === "microsoft" ? "OneDrive" : "Google Drive";
         return sendApp(page("Receipts", `
         ${head("Receipts")}
-        <div class="card"><strong>$${monthTotal.toFixed(2)} this month</strong> · <span class="muted">$${yearTotal.toFixed(2)} this year</span><br><span class="muted">Snap a photo of a receipt and it is filed in your ${driveName}, in an Agent Assistant Receipts folder, with the amount logged here for expense tracking and tax time.</span></div>
+        <div class="card"><strong>$${monthTotal.toFixed(2)} this month</strong> · <span class="muted">$${yearTotal.toFixed(2)} this year</span><br><span class="muted">Snap a photo of a receipt and it is filed in your ${driveName}, in the Receipts folder inside your Agent Assistant folder, with the amount logged here for expense tracking and tax time.</span></div>
         ${filesConnected ? "" : `<div class="card"><strong>Connect an account to save receipt photos.</strong><br><span class="muted">The amounts you log still save here, but a receipt photo only files to your drive once Google or Microsoft is connected. Connect it once and every photo after that saves on its own.</span><br><a href="/app/connections">Go to Connections</a></div>`}
         <div class="card"><form method="post" action="/api/receipts/add" enctype="multipart/form-data">
           <label>Take a photo<input type="file" name="photo" accept="image/*" capture="environment"></label>
@@ -2593,7 +2595,8 @@ const server = http.createServer(async (req, res) => {
           <label>What was it for?<input type="text" name="note" placeholder="Listing photos, gas, signs..."></label>
           <button class="btn primary" type="submit">Save receipt</button>
         </form></div>
-        ${receipts.length ? receipts.map((r) => `<div class="card"><strong>$${(Number(r.amount) || 0).toFixed(2)}</strong> <span class="muted">${esc(r.date || "")}</span>${r.note ? `<br>${esc(r.note)}` : ""}<br>${r.file_url ? `<a href="${esc(r.file_url)}" target="_blank" rel="noopener">View receipt</a> · ` : `<span class="muted">No photo saved</span> · `}<form class="inline" method="post" action="/api/receipts/delete" onsubmit="return confirm('Remove this receipt from the log? The photo stays in your drive.')"><input type="hidden" name="rid" value="${esc(r.id)}"><button class="btn" type="submit">Delete</button></form></div>`).join("") : `<p class="muted">No receipts yet. Add your first one above.</p>`}
+        ${receipts.length ? receipts.map((r) => `<div class="card"><strong>$${(Number(r.amount) || 0).toFixed(2)}</strong> <span class="muted">${esc(r.date || "")}</span>${r.note ? `<br>${esc(r.note)}` : ""}<br>${r.file_url ? `<a href="${esc(r.file_url)}" target="_blank" rel="noopener">View receipt</a> · ` : `<span class="muted">No photo saved</span> · `}<form class="inline" method="post" action="/api/receipts/delete" data-confirm2="1"><input type="hidden" name="rid" value="${esc(r.id)}"><button class="btn" type="submit">Delete</button></form></div>`).join("") : `<p class="muted">No receipts yet. Add your first one above.</p>`}
+        ${CONFIRM2_JS}
       `));
       }
 
@@ -2711,7 +2714,7 @@ const server = http.createServer(async (req, res) => {
         const kindOf = (mt) => mt === "application/vnd.google-apps.folder" ? "Folder" : mt === "application/vnd.google-apps.document" ? "Google Doc" : mt === "application/vnd.google-apps.spreadsheet" ? "Google Sheet" : mt === "application/vnd.google-apps.presentation" ? "Google Slides" : mt === "application/pdf" ? "PDF" : (mt || "").startsWith("image/") ? "Image" : "File";
         const fmtDay = (iso) => (iso ? new Date(iso).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric", timeZone: DEFAULT_TZ }) : "");
         const deletable = new Set();
-        const fileCard = (f) => `<div class="card"><strong>${esc(f.name)}</strong><br><span class="muted">${esc(kindOf(f.mimeType))} · ${esc(fmtDay(f.modifiedTime))}</span><br><a href="${esc(f.webViewLink || "#")}" target="_blank" rel="noopener">Open</a>${f.mimeType === "application/vnd.google-apps.folder" && deletable.has(f.id) ? ` · <form class="inline" method="post" action="/api/files/folder-delete" onsubmit="return confirm('Delete this folder? It goes to the trash in your drive.')"><input type="hidden" name="id" value="${esc(f.id)}"><button class="btn" type="submit">Delete folder</button></form>` : ""}</div>`;
+        const fileCard = (f) => `<div class="card"><strong>${esc(f.name)}</strong><br><span class="muted">${esc(kindOf(f.mimeType))} · ${esc(fmtDay(f.modifiedTime))}</span><br><a href="${esc(f.webViewLink || "#")}" target="_blank" rel="noopener">Open</a>${f.mimeType === "application/vnd.google-apps.folder" && deletable.has(f.id) ? ` · <form class="inline" method="post" action="/api/files/folder-delete" data-confirm2="1"><input type="hidden" name="id" value="${esc(f.id)}"><button class="btn" type="submit">Delete folder</button></form>` : ""}</div>`;
         let body = "";
         if (prov !== "google" && prov !== "microsoft") {
           body = `<div class="card"><strong>No files account connected.</strong><br><span class="muted">Connect Google or Microsoft in Connections and the app keeps everything in one folder there.</span><br><a class="btn" href="/app/connections">Go to Connections</a></div>`;
@@ -2752,6 +2755,7 @@ const server = http.createServer(async (req, res) => {
           <button class="btn primary" type="submit">Search</button>
         </form>
         ${body}
+        ${CONFIRM2_JS}
       `));
       }
 
