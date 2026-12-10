@@ -1049,33 +1049,45 @@ const CONFIRM_SUBJECT = /^(re:\s*)?(confirmed|confirmation|receipt|invoice|payme
 async function emailEventCandidates(store, user) {
   user.candidates = user.candidates || [];
   const known = new Set(user.candidates.map((c) => c.id));
-  const list = await googleGet(store, user, "https://gmail.googleapis.com/gmail/v1/users/me/messages?maxResults=50&q=" + encodeURIComponent("newer_than:7d"));
-  const stList = await googleGet(store, user, "https://gmail.googleapis.com/gmail/v1/users/me/messages?maxResults=25&q=" + encodeURIComponent('from:showingtime.com "YOUR SHOWING CONFIRMED" newer_than:7d')).catch(() => ({ messages: [] }));
   const now = new Date();
   const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
   const horizon = new Date(today); horizon.setDate(horizon.getDate() + 30);
   let changed = false;
   const freshById = new Map();
-  for (const m of [...(list.messages || []), ...(stList.messages || [])]) {
-    if (!known.has(m.id)) freshById.set(m.id, m);
+  let fetchBody = async () => "";
+  if (providerFor(user, "mail") === "microsoft") {
+    const since = new Date(now.getTime() - 7 * 24 * 3600 * 1000).toISOString();
+    const sel = "$select=id,from,subject,bodyPreview,receivedDateTime,hasAttachments";
+    const recent = await graphReq(store, user, "GET", "https://graph.microsoft.com/v1.0/me/mailFolders/inbox/messages?$top=50&$orderby=" + encodeURIComponent("receivedDateTime desc") + "&" + sel + "&$filter=" + encodeURIComponent(`receivedDateTime ge ${since}`)).catch(() => ({ value: [] }));
+    const stSearch = await graphReq(store, user, "GET", "https://graph.microsoft.com/v1.0/me/messages?$search=" + encodeURIComponent('"YOUR SHOWING CONFIRMED"') + "&$top=25&" + sel, null, { ConsistencyLevel: "eventual" }).catch(() => ({ value: [] }));
+    for (const m of [...(recent.value || []), ...(stSearch.value || [])]) {
+      if (!known.has(m.id)) freshById.set(m.id, { id: m.id, from: msFrom(m), subject: m.subject || "", snippet: m.bodyPreview || "", hasIcs: !!m.hasAttachments });
+    }
+    fetchBody = async (id) => { const full = await msGetFullMessage(store, user, id).catch(() => null); return full ? full.body : ""; };
+  } else {
+    const list = await googleGet(store, user, "https://gmail.googleapis.com/gmail/v1/users/me/messages?maxResults=50&q=" + encodeURIComponent("newer_than:7d"));
+    const stList = await googleGet(store, user, "https://gmail.googleapis.com/gmail/v1/users/me/messages?maxResults=25&q=" + encodeURIComponent('from:showingtime.com "YOUR SHOWING CONFIRMED" newer_than:7d')).catch(() => ({ messages: [] }));
+    const fresh = [...(list.messages || []), ...(stList.messages || [])].filter((m) => !known.has(m.id));
+    const msgs = await Promise.all(fresh.map((m) =>
+      googleGet(store, user, `https://gmail.googleapis.com/gmail/v1/users/me/messages/${m.id}?format=metadata&metadataHeaders=From&metadataHeaders=Subject`)
+        .then((msg) => ({ id: m.id, msg }))
+        .catch(() => null)
+    ));
+    for (const entry of msgs) {
+      if (!entry) continue;
+      const headers = Object.fromEntries((entry.msg.payload?.headers || []).map((h) => [h.name, h.value]));
+      freshById.set(entry.id, { id: entry.id, from: headers.From || "", subject: headers.Subject || "", snippet: entry.msg.snippet || "", hasIcs: JSON.stringify(entry.msg.payload || {}).includes(".ics") });
+    }
+    fetchBody = async (id) => { const full = await googleGet(store, user, `https://gmail.googleapis.com/gmail/v1/users/me/messages/${id}?format=full`).catch(() => null); return full ? extractTextBody(full) : ""; };
   }
-  const fresh = [...freshById.values()];
-  const msgs = await Promise.all(fresh.map((m) =>
-    googleGet(store, user, `https://gmail.googleapis.com/gmail/v1/users/me/messages/${m.id}?format=metadata&metadataHeaders=From&metadataHeaders=Subject`)
-      .then((msg) => ({ id: m.id, msg }))
-      .catch(() => null)
-  ));
-  for (const entry of msgs) {
-    if (!entry) continue;
+  for (const entry of [...freshById.values()]) {
     const m = { id: entry.id };
-    const msg = entry.msg;
-    const headers = Object.fromEntries((msg.payload?.headers || []).map((h) => [h.name, h.value]));
-    const subject = headers.Subject || "";
-    const from = headers.From || "";
+    const subject = entry.subject;
+    const from = entry.from;
     if (/showingtime\.com/i.test(from)) {
       if (/^YOUR SHOWING CONFIRMED/i.test(subject)) {
-        const full = await googleGet(store, user, `https://gmail.googleapis.com/gmail/v1/users/me/messages/${m.id}?format=full`).catch(() => null);
-        const parsed = full ? parseShowingTime(subject, extractTextBody(full), from) : null;
+        const bodyText = await fetchBody(m.id);
+        const parsed = bodyText ? parseShowingTime(subject, bodyText, from) : null;
         if (parsed) {
           const outcome = await autoAddShowing(store, user, parsed).catch(() => null);
           if (outcome) {
@@ -1097,8 +1109,8 @@ async function emailEventCandidates(store, user) {
       }
       continue;
     }
-    const text = `${subject} ${msg.snippet || ""}`;
-    const hasIcs = JSON.stringify(msg.payload || {}).includes(".ics");
+    const text = `${subject} ${entry.snippet || ""}`;
+    const hasIcs = entry.hasIcs;
     const isInvite = /^Invitation:/i.test(subject) || /calendar-notification@google\.com/i.test(from) || hasIcs;
     if (!isInvite && AUTOMATED_FROM.test(from)) continue;
     if (!isInvite && CONFIRM_SUBJECT.test(subject)) continue;
@@ -1126,7 +1138,7 @@ async function emailEventCandidates(store, user) {
       status: "pending",
       detected_at: new Date().toISOString(),
       title: subject.replace(/^(re|fwd?):\s*/i, "").trim() || "Event from email",
-      from: headers.From || "",
+      from,
       date: `${when.year}-${mm}-${dd}`,
       time: when.hh === null ? "" : `${String(when.hh).padStart(2, "0")}:${String(when.mm).padStart(2, "0")}`,
       label: new Date(when.year, when.month, when.day).toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric" }) + (when.hh === null ? "" : ` at ${when.hh % 12 || 12}:${String(when.mm).padStart(2, "0")} ${when.hh >= 12 ? "PM" : "AM"}`),
@@ -1817,7 +1829,7 @@ const server = http.createServer(async (req, res) => {
       return redirect(res, "/app/flow");
     }
 
-    const appPaths = ["/app", "/app/emails", "/app/calendar", "/app/leads", "/app/connections", "/app/flow", "/app/files", "/app/settings", "/app/ooo", "/app/notifications"];
+    const appPaths = ["/app", "/app/emails", "/app/calendar", "/app/leads", "/app/calculator", "/app/connections", "/app/flow", "/app/files", "/app/settings", "/app/ooo", "/app/notifications"];
     if (appPaths.includes(url.pathname)) {
       const tabbarFor = (p) => {
         const key = p === "/app" || p === "/app/notifications" ? "today" : p === "/app/emails" || p === "/app/flow" ? "emails" : p === "/app/calendar" ? "calendar" : p === "/app/leads" ? "leads" : "more";
@@ -1834,7 +1846,7 @@ const server = http.createServer(async (req, res) => {
             events = cache.events || []; emails = cache.emails; candidates = cache.candidates || [];
           } else {
             [events, emails] = await Promise.all([calToday(store, user), mailHighlights(store, user)]);
-            candidates = providerFor(user, "mail") === "google" ? await emailEventCandidates(store, user).catch(() => []) : [];
+            candidates = await emailEventCandidates(store, user).catch(() => []);
             user.scan_cache = { at: Date.now(), events, emails, candidates };
             saveStore(store);
           }
@@ -1920,6 +1932,7 @@ const server = http.createServer(async (req, res) => {
           <a class="tile" href="/app/leads">${badge(newLeadsList.length + dueNow.length)}<div class="tic">🎯</div><div class="tname">Leads</div><div class="tsub">${newLeadsList.length ? `${newLeadsList.length} new lead${newLeadsList.length === 1 ? "" : "s"}` : dueNow.length ? `${dueNow.length} due now · ${open.length} open` : `${open.length} open`}</div></a>
           <a class="tile" href="/app/connections"><div class="tic">🔗</div><div class="tname">Connections</div><div class="tsub">${esc([googleConnected(user) ? "Google" : "", msConnected(user) ? "Microsoft" : ""].filter(Boolean).join(" and ") || "Nothing")} connected${user.ai_key ? " · AI too" : ""}</div></a>
           <a class="tile" href="/app/files"><div class="tic">📁</div><div class="tname">Files</div><div class="tsub">Your ${providerFor(user, "files") === "microsoft" ? "OneDrive" : "Google Drive"}</div></a>
+          <a class="tile" href="/app/calculator"><div class="tic">🧮</div><div class="tname">Commission calculator</div><div class="tsub">Price, split, and tax in seconds</div></a>
           <a class="tile" href="https://agent.showingtime.com" target="_blank" rel="noopener"><div class="stlogo">Showing<span>Time</span></div><div class="tname">Schedule a showing</div><div class="tsub">Opens ShowingTime in a new tab</div></a>
           <a class="tile wide" href="sms:"><div class="tic">💬</div><div class="tname">Text messages</div><div class="tsub">Opens your messaging app</div></a>
           <a class="tile wide" href="/app/settings"><div class="tic">⚙️</div><div class="tname">Settings</div><div class="tsub">Notifications, replies, out of office</div></a>
@@ -2109,6 +2122,65 @@ const server = http.createServer(async (req, res) => {
         if (si) { si.addEventListener("input", function () { var q = si.value.toLowerCase(); document.querySelectorAll(".ccard").forEach(function (el) { el.style.display = !q || (el.getAttribute("data-q") || "").indexOf(q) >= 0 ? "" : "none"; }); }); }
         var fi = document.getElementById("imp-file");
         if (fi) { fi.addEventListener("change", function () { var f = fi.files && fi.files[0]; if (!f) return; var r = new FileReader(); r.onload = function () { document.getElementById("imp-text").value = String(r.result || ""); }; r.readAsText(f); }); }
+        </script>
+      `));
+      }
+
+      if (url.pathname === "/app/calculator") {
+        return sendApp(page("Commission calculator", `
+        ${head("Commission calculator")}
+        <p class="muted">Type the deal numbers and your share updates as you go. Nothing is saved.</p>
+        <div class="card">
+          <span class="muted">Sale price</span>
+          <input type="number" id="cc-price" inputmode="decimal" placeholder="300000" min="0" step="any">
+          <span class="muted">Commission rate %</span>
+          <input type="number" id="cc-rate" value="2.4" min="0" step="any">
+          <span class="muted">Referral fee</span>
+          <select id="cc-refmode">
+            <option value="none">No referral fee</option>
+            <option value="flex">Zillow Flex (by price)</option>
+            <option value="custom">Custom %</option>
+          </select>
+          <div id="cc-refwrap" style="display:none"><span class="muted">Referral %</span>
+          <input type="number" id="cc-refpct" value="0" min="0" step="any"></div>
+          <span class="muted">Your split %</span>
+          <input type="number" id="cc-split" value="26.5" min="0" step="any">
+          <span class="muted">Tax set-aside %</span>
+          <input type="number" id="cc-tax" value="30" min="0" step="any">
+        </div>
+        <div class="card" id="cc-out"></div>
+        <script>
+        (function () {
+          var $ = function (id) { return document.getElementById(id); };
+          var money = function (n) { return "$" + n.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 }); };
+          function flexPct(price) { if (price >= 300000) return 40; if (price >= 225000) return 35; if (price >= 150000) return 30; if (price >= 75000) return 25; return 15; }
+          function calc() {
+            var price = parseFloat($("cc-price").value) || 0;
+            var rate = parseFloat($("cc-rate").value) || 0;
+            var mode = $("cc-refmode").value;
+            $("cc-refwrap").style.display = mode === "custom" ? "block" : "none";
+            var refPct = mode === "flex" ? flexPct(price) : mode === "custom" ? (parseFloat($("cc-refpct").value) || 0) : 0;
+            var split = parseFloat($("cc-split").value) || 0;
+            var tax = parseFloat($("cc-tax").value) || 0;
+            var gross = price * rate / 100;
+            var refFee = gross * refPct / 100;
+            var net = gross - refFee;
+            var share = net * split / 100;
+            var taxAmt = share * tax / 100;
+            var keep = share - taxAmt;
+            var rows = [
+              ["Gross commission", gross],
+              ["Referral fee" + (refPct ? " (" + refPct + "%)" : ""), refFee],
+              ["Commission after referral", net],
+              ["Your share (" + split + "%)", share],
+              ["Set aside for taxes (" + tax + "%)", taxAmt],
+              ["You keep", keep]
+            ];
+            $("cc-out").innerHTML = rows.map(function (r, i) { return "<div style=\"display:flex;justify-content:space-between;padding:6px 0;" + (i === rows.length - 1 ? "font-weight:700;font-size:1.1rem;border-top:1px solid #eadfce;margin-top:6px;padding-top:10px" : "") + "\"><span>" + r[0] + "</span><span>" + money(r[1]) + "</span></div>"; }).join("");
+          }
+          ["cc-price", "cc-rate", "cc-refpct", "cc-split", "cc-tax", "cc-refmode"].forEach(function (id) { var el = $(id); el.addEventListener("input", calc); el.addEventListener("change", calc); });
+          calc();
+        })();
         </script>
       `));
       }
