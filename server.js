@@ -233,7 +233,7 @@ function page(title, body) {
   .tabbar a { color: #aebdd0; text-decoration: none; font-size: 0.68rem; text-align: center; padding: 4px 8px; line-height: 1.25; }
   .tabbar a .tic2 { font-size: 1.15rem; display: block; }
   .tabbar a.on { color: #ffffff; font-weight: 700; }
-</style></head><body>${body}${FLASH_JS}</body></html>`;
+</style></head><body>${body}${FLASH_JS}${MIC_JS}</body></html>`;
 }
 function sendHtml(res, status, html) {
   res.writeHead(status, { "Content-Type": "text/html; charset=utf-8" });
@@ -1369,6 +1369,45 @@ function queuePendingEmail(user, contact, kind, why) {
   return true;
 }
 const CONFIRM2_JS = `<script>document.addEventListener("click", function (ev) { var t = ev.target; if (!t || !t.closest) return; var form = t.closest("form[data-confirm2]"); if (!form) return; var btn = form.querySelector("button[type=submit]"); if (!btn || (t !== btn && !btn.contains(t))) return; if (form.getAttribute("data-armed") === "1") return; ev.preventDefault(); form.setAttribute("data-armed", "1"); btn.classList.add("working"); var old = btn.textContent; btn.textContent = "Tap again to confirm"; setTimeout(function () { form.removeAttribute("data-armed"); btn.classList.remove("working"); btn.textContent = old; }, 3000); });</script>`;
+const MIC_JS = `<script>
+(function () {
+  var SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+  document.addEventListener("click", function (e) {
+    var btn = e.target && e.target.closest ? e.target.closest("[data-mic]") : null;
+    if (!btn) return;
+    if (!SR) { btn.style.display = "none"; return; }
+    var ta = document.getElementById(btn.getAttribute("data-mic"));
+    if (!ta) return;
+    if (btn._rec) { try { btn._rec.stop(); } catch (err) {} return; }
+    var rec = new SR();
+    rec.lang = "en-US"; rec.continuous = true; rec.interimResults = true;
+    var base = ta.value ? ta.value.replace(/\\s+$/, "") + " " : "";
+    var finalText = "";
+    btn._rec = rec;
+    btn.textContent = "Listening, tap to stop";
+    btn.style.background = "#c0392b"; btn.style.color = "#fff";
+    var finish = function () { if (btn._rec === rec) btn._rec = null; btn.textContent = "🎤 Speak"; btn.style.background = ""; btn.style.color = ""; };
+    rec.onresult = function (ev) {
+      var interim = "";
+      for (var i = ev.resultIndex; i < ev.results.length; i++) {
+        if (ev.results[i].isFinal) { finalText += ev.results[i][0].transcript; } else { interim += ev.results[i][0].transcript; }
+      }
+      ta.value = base + finalText + interim;
+    };
+    rec.onerror = function (ev) {
+      var msg = "The mic ran into a problem (" + (ev.error || "unknown") + ").";
+      if (ev.error === "not-allowed" || ev.error === "service-not-allowed") msg = "The microphone is blocked for this site. Allow microphone access in your browser settings, then try again.";
+      else if (ev.error === "network") msg = "The speech service could not be reached. Check your internet connection, then try again.";
+      else if (ev.error === "no-speech") msg = "I did not hear anything. Tap Speak and try again.";
+      else if (ev.error === "audio-capture") msg = "No microphone was found on this device.";
+      alert(msg);
+      finish();
+    };
+    rec.onend = function () { finish(); };
+    try { rec.start(); } catch (err) { finish(); }
+  });
+})();
+</script>`;
 const FLASH_JS = `<script>(function () { function toast(msg) { var el = document.getElementById("aa-toast"); if (!el) { el = document.createElement("div"); el.id = "aa-toast"; el.setAttribute("style", "position:fixed;left:50%;bottom:84px;transform:translate(-50%,20px);background:#1c2430;color:#fff;padding:10px 18px;border-radius:999px;font-weight:600;opacity:0;pointer-events:none;transition:all .25s;z-index:60"); document.body.appendChild(el); } el.textContent = msg; el.style.opacity = "1"; el.style.transform = "translate(-50%,0)"; setTimeout(function () { el.style.opacity = "0"; el.style.transform = "translate(-50%,20px)"; }, 2200); } function setFlash(m) { try { sessionStorage.setItem("aa_flash", m); } catch (e) {} } document.addEventListener("submit", function (ev) { var f = ev.target; if (!f || !f.getAttribute) return; var m = f.getAttribute("data-done"); if (!m) return; setFlash(m); var btn = f.querySelector("button[type=submit]"); if (btn) btn.classList.add("working"); }); document.addEventListener("change", function (ev) { var t = ev.target; var f = t && t.form; if (f && f.getAttribute && f.getAttribute("data-done")) setFlash(f.getAttribute("data-done")); }); var m = null; try { m = sessionStorage.getItem("aa_flash"); if (m) sessionStorage.removeItem("aa_flash"); } catch (e) {} if (m) { if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", function () { toast(m); }); else toast(m); } })();</script>`;
 function parseContactsImport(text) {
   const out = [];
@@ -2470,7 +2509,7 @@ const server = http.createServer(async (req, res) => {
         document.querySelectorAll("[data-readform]").forEach(function (f) { f.addEventListener("submit", function () { var card = document.getElementById(f.getAttribute("data-readform")); if (card) card.style.display = "none"; }); });
         (function () { if (location.hash.length > 1) { var el = document.getElementById(location.hash.slice(1)); if (el) setTimeout(function () { el.scrollIntoView({ block: "start" }); el.style.outline = "3px solid #c9a227"; el.style.outlineOffset = "2px"; }, 60); } })();
         document.querySelectorAll("[data-replybtn]").forEach(function (b) { b.addEventListener("click", function () { var box = document.getElementById(b.getAttribute("data-replybtn")); if (!box) return; box.style.display = box.style.display === "none" ? "block" : "none"; if (box.style.display === "block") { var ta = box.querySelector("textarea"); if (ta) ta.focus(); } }); });
-        document.querySelectorAll("[data-mic]").forEach(function (btn) { var SR = window.SpeechRecognition || window.webkitSpeechRecognition; if (!SR) { btn.style.display = "none"; return; } btn.addEventListener("click", function () { var ta = document.getElementById(btn.getAttribute("data-mic")); if (!ta) return; var rec = new SR(); rec.lang = "en-US"; rec.interimResults = false; btn.textContent = "Listening, tap to stop"; rec.onresult = function (ev) { var t = ""; for (var i = 0; i < ev.results.length; i++) { t += ev.results[i][0].transcript; } ta.value = (ta.value ? ta.value.replace(/\s+$/, "") + " " : "") + t; ta.focus(); }; var done = function () { btn.textContent = "🎤 Speak"; }; rec.onend = done; rec.onerror = done; try { rec.start(); } catch (e) {} }); });
+
         </script>
       `));
       }
@@ -2524,7 +2563,7 @@ const server = http.createServer(async (req, res) => {
           <button class="btn primary" type="submit">Add to calendar</button>
         </form>
         <script>
-        document.querySelectorAll("[data-mic]").forEach(function (btn) { var SR = window.SpeechRecognition || window.webkitSpeechRecognition; if (!SR) { btn.style.display = "none"; return; } btn.addEventListener("click", function () { var ta = document.getElementById(btn.getAttribute("data-mic")); if (!ta) return; var rec = new SR(); rec.lang = "en-US"; rec.interimResults = false; btn.textContent = "Listening, tap to stop"; rec.onresult = function (ev) { var t = ""; for (var i = 0; i < ev.results.length; i++) { t += ev.results[i][0].transcript; } ta.value = (ta.value ? ta.value.replace(/\s+$/, "") + " " : "") + t; ta.focus(); }; var doneFn = function () { btn.textContent = "🎤 Speak"; }; rec.onend = doneFn; rec.onerror = doneFn; try { rec.start(); } catch (e) {} }); });
+
         </script>
       `));
       }
@@ -2610,7 +2649,7 @@ const server = http.createServer(async (req, res) => {
         </details>
         <div id="aa-toast" style="position:fixed;left:50%;bottom:84px;transform:translate(-50%,16px);opacity:0;transition:opacity .25s ease,transform .25s ease;background:#1f2a44;color:#fff;padding:10px 18px;border-radius:999px;font-size:15px;z-index:60;pointer-events:none;box-shadow:0 4px 14px rgba(0,0,0,.25)"></div>
         <script>
-        document.querySelectorAll("[data-mic]").forEach(function (btn) { var SR = window.SpeechRecognition || window.webkitSpeechRecognition; if (!SR) { btn.style.display = "none"; return; } btn.addEventListener("click", function () { var ta = document.getElementById(btn.getAttribute("data-mic")); if (!ta) return; var rec = new SR(); rec.lang = "en-US"; rec.interimResults = false; btn.textContent = "Listening, tap to stop"; rec.onresult = function (ev) { var t = ""; for (var i = 0; i < ev.results.length; i++) { t += ev.results[i][0].transcript; } ta.value = (ta.value ? ta.value.replace(/\\s+$/, "") + " " : "") + t; ta.focus(); }; var doneFn = function () { btn.textContent = "🎤 Speak"; }; rec.onend = doneFn; rec.onerror = doneFn; try { rec.start(); } catch (e) {} }); });
+
         var si = document.getElementById("lead-search");
         if (si) { si.addEventListener("input", function () { var q = si.value.toLowerCase(); document.querySelectorAll(".ccard").forEach(function (el) { el.style.display = !q || (el.getAttribute("data-q") || "").indexOf(q) >= 0 ? "" : "none"; }); }); }
         function aaToast(msg) { var t = document.getElementById("aa-toast"); if (!t) return; t.textContent = msg; t.style.opacity = "1"; t.style.transform = "translate(-50%, 0)"; clearTimeout(t._h); t._h = setTimeout(function () { t.style.opacity = "0"; t.style.transform = "translate(-50%, 16px)"; }, 2000); }
