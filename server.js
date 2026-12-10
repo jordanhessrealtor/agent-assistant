@@ -2060,15 +2060,15 @@ const server = http.createServer(async (req, res) => {
         ${pastContacts.length ? pastContacts.map(contactCard).join("") : `<p class="muted">Nobody here yet. When a lead buys, set their stage to Past client and they move here.</p>`}
         ` : `
         ${newContacts.length ? `<h2>New leads (${newContacts.length})</h2>${newContacts.map(contactCard).join("")}` : ""}
-        <h2>Add a lead</h2>
-        <form method="post" action="/api/contacts/add">
+        <details class="card"><summary class="btn primary" style="cursor:pointer; display:block; text-align:center">＋ Add a lead</summary>
+        <form method="post" action="/api/contacts/add" style="margin-top:12px">
           <input type="text" name="name" placeholder="Name" required>
           <input type="tel" name="phone" placeholder="Phone (optional)">
           <input type="email" name="email" placeholder="Email (optional)">
           <input type="text" name="source" placeholder="Where they came from, e.g. Zillow (optional)">
           <input type="text" name="note" placeholder="What they asked about, e.g. 123 Main St (optional)">
           <button class="btn primary" type="submit">Add lead</button>
-        </form>
+        </form></details>
         <details><summary>Import contacts from a file (CSV or vCard)</summary>
           <p class="muted">Pick an export file and its contents fill the box, or paste the contents in. This is also how a FollowUpBoss export comes in. Duplicates by email or phone are skipped.</p>
           <form method="post" action="/api/contacts/import">
@@ -2080,7 +2080,15 @@ const server = http.createServer(async (req, res) => {
         <h2>All leads (${newContacts.length + activeContacts.length})</h2>
         ${activeContacts.length ? activeContacts.map(contactCard).join("") : (newContacts.length ? "" : `<p class="muted">No leads yet. Add one above, import a list, or wait for a lead alert email to land.</p>`)}
         `}
-        <h2>Follow-ups (${open.length} open)</h2>
+        <details class="card"><summary class="btn" style="cursor:pointer; display:block; text-align:center">🔔 Follow-ups (${open.length} open)</summary>
+        <div style="margin-top:10px">
+        ${openSorted.map((f) => {
+          const overdue = f.due && new Date(f.due).getTime() <= nowMs;
+          return `<div class="card"><form method="post" action="/api/followups/toggle"><input type="hidden" name="id" value="${f.id}"><label><input type="checkbox" onchange="this.form.submit()"> ${esc(f.text)}</label></form>${f.contact_id && contactName(f.contact_id) ? `<span class="muted">For ${esc(contactName(f.contact_id))}</span><br>` : ""}${f.due ? `<span class="muted">${overdue ? "<strong>Due now:</strong> " : "Due "}${esc(dueLabel(f))}</span>` : ""}${f.note ? `<br><span class="muted">${esc(f.note)}</span>` : ""}</div>`;
+        }).join("")}
+        ${done.map((f) => `<form method="post" action="/api/followups/toggle"><input type="hidden" name="id" value="${f.id}"><label class="done"><input type="checkbox" checked onchange="this.form.submit()"> ${esc(f.text)}</label></form>`).join("")}
+        </div>
+        <h3>Add a follow-up</h3>
         <form method="post" action="/api/followups">
           <input type="text" name="text" id="fu-text" placeholder="Follow up with, e.g. Call the TC about Friday's closing" required>
           <button class="btn" type="button" data-mic="fu-text">🎤 Speak</button>
@@ -2090,11 +2098,7 @@ const server = http.createServer(async (req, res) => {
           <input type="text" name="note" placeholder="Brief note (optional)">
           <button class="btn primary" type="submit">Add follow-up</button>
         </form>
-        ${openSorted.map((f) => {
-          const overdue = f.due && new Date(f.due).getTime() <= nowMs;
-          return `<div class="card"><form method="post" action="/api/followups/toggle"><input type="hidden" name="id" value="${f.id}"><label><input type="checkbox" onchange="this.form.submit()"> ${esc(f.text)}</label></form>${f.contact_id && contactName(f.contact_id) ? `<span class="muted">For ${esc(contactName(f.contact_id))}</span><br>` : ""}${f.due ? `<span class="muted">${overdue ? "<strong>Due now:</strong> " : "Due "}${esc(dueLabel(f))}</span>` : ""}${f.note ? `<br><span class="muted">${esc(f.note)}</span>` : ""}</div>`;
-        }).join("")}
-        ${done.map((f) => `<form method="post" action="/api/followups/toggle"><input type="hidden" name="id" value="${f.id}"><label class="done"><input type="checkbox" checked onchange="this.form.submit()"> ${esc(f.text)}</label></form>`).join("")}
+        </details>
         <script>
         document.querySelectorAll("[data-mic]").forEach(function (btn) { var SR = window.SpeechRecognition || window.webkitSpeechRecognition; if (!SR) { btn.style.display = "none"; return; } btn.addEventListener("click", function () { var ta = document.getElementById(btn.getAttribute("data-mic")); if (!ta) return; var rec = new SR(); rec.lang = "en-US"; rec.interimResults = false; btn.textContent = "Listening, tap to stop"; rec.onresult = function (ev) { var t = ""; for (var i = 0; i < ev.results.length; i++) { t += ev.results[i][0].transcript; } ta.value = (ta.value ? ta.value.replace(/\\s+$/, "") + " " : "") + t; ta.focus(); }; var doneFn = function () { btn.textContent = "🎤 Speak"; }; rec.onend = doneFn; rec.onerror = doneFn; try { rec.start(); } catch (e) {} }); });
         var si = document.getElementById("lead-search");
