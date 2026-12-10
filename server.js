@@ -1347,7 +1347,7 @@ function contactFirst(name) { const w = String(name || "").trim().split(/\s+/).f
 function welcomeEmail(user, contact) {
   const first = contactFirst(contact.name);
   const agent = user.name || "Your agent";
-  return { subject: "Welcome Aboard! We're Excited to Start Your Home-Buying Journey Together", body: `Hi ${first},\n\nWelcome aboard, and thank you for choosing ${agent} to help with your home search. This email kicks things off.\n\nWhat happens next:\n1. We talk through your must-haves, your budget, and your timeline.\n2. If you are not pre-approved yet, we get that lined up so your offers are strong.\n3. I send you homes that fit, and we tour the ones you like.\n\nReply to this email, or call or text, anytime. I am glad to be in your corner.\n\n${agent}` };
+  return { subject: "Welcome Aboard! We're Excited to Start Your Home-Buying Journey Together", body: `Hi ${first},\n\nWelcome aboard, and thank you for choosing ${agent} to help with your home search. This email kicks things off.\n\nWhat happens next:\n1. We talk through your must-haves, your budget, and your timeline.\n2. If you are not pre-approved yet, we get that lined up so your offers are strong.\n3. I send you homes that fit, and we tour the ones you like.\n\nReply to this email, or call or text, anytime. I am glad to be in your corner.${(user.signature && user.signature.enabled) ? "" : `\n\n${agent}`}` };
 }
 function reviewEmail(user, contact) {
   const first = contactFirst(contact.name);
@@ -1357,7 +1357,7 @@ function reviewEmail(user, contact) {
   if (links.google) lines.push(`Google: ${links.google}`);
   if (links.zillow) lines.push(`Zillow: ${links.zillow}`);
   if (links.realtor) lines.push(`Realtor.com: ${links.realtor}`);
-  return { subject: `Congratulations on your new home, ${first}!`, body: `Hi ${first},\n\nCongratulations again on closing. It was a pleasure helping you get there.\n\nIf you have a minute, a review really helps. It helps my business, and it helps the next family find the right agent. You can leave one here:\n${lines.length ? lines.join("\n") : "(Your review links go here once you add them in Settings.)"}\n\nThank you for trusting me with your move.\n\n${agent}` };
+  return { subject: `Congratulations on your new home, ${first}!`, body: `Hi ${first},\n\nCongratulations again on closing. It was a pleasure helping you get there.\n\nIf you have a minute, a review really helps. It helps my business, and it helps the next family find the right agent. You can leave one here:\n${lines.length ? lines.join("\n") : "(Your review links go here once you add them in Settings.)"}\n\nThank you for trusting me with your move.${(user.signature && user.signature.enabled) ? "" : `\n\n${agent}`}` };
 }
 function defaultCheckin(user, c) {
   const first = contactFirst(c.name);
@@ -1375,8 +1375,8 @@ ${middle}
 
 No pressure at all either way. I just wanted to reach out personally, and I am happy to help however I can.
 
-Take care,
-${agentFirst}`;
+Take care,${(user.signature && user.signature.enabled) ? "" : `
+${agentFirst}`}`;
   return { subject: "Checking in", body };
 }
 function queuePendingEmail(user, contact, kind, why) {
