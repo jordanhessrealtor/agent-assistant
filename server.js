@@ -1277,6 +1277,14 @@ async function ensureLeadFolder(store, user, contact) {
     return true;
   } catch { return false; }
 }
+function acctLink(url, user) {
+  if (!url || url === "#") return url;
+  const email = (user && user.email) || "";
+  if (!email) return url;
+  if (!/google\.com/.test(url)) return url;
+  if (/[?&]authuser=/.test(url)) return url;
+  return url + (url.includes("?") ? "&" : "?") + "authuser=" + encodeURIComponent(email);
+}
 function contactFirst(name) { const w = String(name || "").trim().split(/\s+/).filter((x) => !/^\(?test\)?$/i.test(x)); return w[0] || "there"; }
 function welcomeEmail(user, contact) {
   const first = contactFirst(contact.name);
@@ -1834,7 +1842,7 @@ const server = http.createServer(async (req, res) => {
       const body = await readBody(req);
       const c = contactsOf(user).find((x) => x.id === body.get("id"));
       if (c) { await ensureLeadFolder(store, user, c); saveStore(store); }
-      if (body.get("ajax") === "1") { res.writeHead(200, { "Content-Type": "application/json" }); return res.end(JSON.stringify(c && c.folder_url ? { ok: true, url: c.folder_url } : { ok: false })); }
+      if (body.get("ajax") === "1") { res.writeHead(200, { "Content-Type": "application/json" }); return res.end(JSON.stringify(c && c.folder_url ? { ok: true, url: acctLink(c.folder_url, user) } : { ok: false })); }
       return redirect(res, "/app/leads" + (c && c.stage === "purchased" ? "?view=past" : ""));
     }
     if (url.pathname === "/api/files/folder-create" && req.method === "POST") {
@@ -1997,6 +2005,16 @@ const server = http.createServer(async (req, res) => {
           c.contacted_at = new Date().toISOString();
           saveStore(store);
         } catch {}
+      }
+      return redirect(res, "/app/leads");
+    }
+    if (url.pathname === "/api/contacts/email" && req.method === "POST") {
+      const body = await readBody(req);
+      const c = contactsOf(user).find((x) => x.id === body.get("id"));
+      const text = (body.get("body") || "").trim();
+      if (c && c.email && text) {
+        const subject = (body.get("subject") || "").trim() || `Message from ${user.name || "your agent"}`;
+        try { await mailSendNew(store, user, c.email, subject, text); } catch {}
       }
       return redirect(res, "/app/leads");
     }
@@ -2447,10 +2465,11 @@ const server = http.createServer(async (req, res) => {
           ${c.stage === "purchased" && c.purchased_at ? `<br><span class="muted">Purchased ${esc(new Date(c.purchased_at).toLocaleDateString("en-US", { timeZone: DEFAULT_TZ }))}</span>` : ""}
           <div class="acts">
             ${c.phone ? `<a class="btn" href="sms:${esc(c.phone)}">Text</a>` : ""}
-            <span data-folderwrap="${c.id}">${c.folder_url ? `<a class="btn" href="${esc(c.folder_url)}" target="_blank" rel="noopener">📁 Folder</a> <label class="btn">Add file<input type="file" data-fileinput="${c.id}" style="display:none"></label>` : `<form class="ifl" method="post" action="/api/contacts/folder" data-folderform="1"><input type="hidden" name="id" value="${c.id}"><button class="btn" type="submit">Create folder</button></form>`}</span>
+            <span data-folderwrap="${c.id}">${c.folder_url ? `<a class="btn" href="${esc(acctLink(c.folder_url, user))}" target="_blank" rel="noopener">📁 Folder</a> <label class="btn">Add file<input type="file" data-fileinput="${c.id}" style="display:none"></label>` : `<form class="ifl" method="post" action="/api/contacts/folder" data-folderform="1"><input type="hidden" name="id" value="${c.id}"><button class="btn" type="submit">Create folder</button></form>`}</span>
             ${c.is_new ? `<form class="ifl" method="post" action="/api/contacts/contacted" data-done="Marked contacted"><input type="hidden" name="id" value="${c.id}"><button class="btn" type="submit">Mark contacted</button></form>` : ""}
             ${c.is_new ? `<form class="ifl" method="post" action="/api/contacts/dismiss" data-done="Dismissed"><input type="hidden" name="id" value="${c.id}"><button class="btn" type="submit">Dismiss</button></form>` : ""}
           </div>
+          ${c.email ? `<details><summary>Email</summary><form method="post" action="/api/contacts/email" data-done="Email sent"><input type="hidden" name="id" value="${c.id}"><input type="text" name="subject" placeholder="Subject"><textarea name="body" rows="5" id="email-${c.id}" placeholder="Write your email"></textarea><button class="btn" type="button" data-mic="email-${c.id}">🎤 Speak</button> <button class="btn primary" type="submit">Send email</button></form></details>` : ""}
           ${c.is_new && c.email ? `<details><summary>Send the intro email</summary><form method="post" action="/api/contacts/intro" data-done="Intro email sent"><input type="hidden" name="id" value="${c.id}"><textarea name="body" rows="6">${esc(defaultIntro(user, c))}</textarea><button class="btn primary" type="submit">Send intro email</button></form></details>` : ""}
           ${c.is_new && !c.email ? `<p class="muted">No email on file, so no intro email. Call or text them, then tap Mark contacted.</p>` : ""}
           <details><summary>Edit</summary><form method="post" action="/api/contacts/edit" data-done="Lead saved"><input type="hidden" name="id" value="${c.id}"><input type="text" name="name" value="${esc(c.name)}"><input type="tel" name="phone" value="${esc(c.phone)}" placeholder="Phone"><input type="email" name="email" value="${esc(c.email)}" placeholder="Email"><input type="text" name="source" value="${esc(c.source)}" placeholder="Where they came from"><input type="text" name="note" value="${esc(c.note)}" placeholder="What they asked about"><button class="btn primary" type="submit">Save changes</button></form></details>
@@ -2598,7 +2617,7 @@ const server = http.createServer(async (req, res) => {
           <label>What was it for?<input type="text" name="note" placeholder="Listing photos, gas, signs..."></label>
           <button class="btn primary" type="submit">Save receipt</button>
         </form></div>
-        ${receipts.length ? receipts.map((r) => `<div class="card"><strong>$${(Number(r.amount) || 0).toFixed(2)}</strong> <span class="muted">${esc(r.date || "")}</span>${r.note ? `<br>${esc(r.note)}` : ""}<br>${r.file_url ? `<a href="${esc(r.file_url)}" target="_blank" rel="noopener">View receipt</a> · ` : `<span class="muted">No photo saved</span> · `}<form class="inline" method="post" action="/api/receipts/delete" data-confirm2="1" data-done="Receipt removed"><input type="hidden" name="rid" value="${esc(r.id)}"><button class="btn" type="submit">Delete</button></form></div>`).join("") : `<p class="muted">No receipts yet. Add your first one above.</p>`}
+        ${receipts.length ? receipts.map((r) => `<div class="card"><strong>$${(Number(r.amount) || 0).toFixed(2)}</strong> <span class="muted">${esc(r.date || "")}</span>${r.note ? `<br>${esc(r.note)}` : ""}<br>${r.file_url ? `<a href="${esc(acctLink(r.file_url, user))}" target="_blank" rel="noopener">View receipt</a> · ` : `<span class="muted">No photo saved</span> · `}<form class="inline" method="post" action="/api/receipts/delete" data-confirm2="1" data-done="Receipt removed"><input type="hidden" name="rid" value="${esc(r.id)}"><button class="btn" type="submit">Delete</button></form></div>`).join("") : `<p class="muted">No receipts yet. Add your first one above.</p>`}
         ${CONFIRM2_JS}
       `));
       }
@@ -2717,7 +2736,7 @@ const server = http.createServer(async (req, res) => {
         const kindOf = (mt) => mt === "application/vnd.google-apps.folder" ? "Folder" : mt === "application/vnd.google-apps.document" ? "Google Doc" : mt === "application/vnd.google-apps.spreadsheet" ? "Google Sheet" : mt === "application/vnd.google-apps.presentation" ? "Google Slides" : mt === "application/pdf" ? "PDF" : (mt || "").startsWith("image/") ? "Image" : "File";
         const fmtDay = (iso) => (iso ? new Date(iso).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric", timeZone: DEFAULT_TZ }) : "");
         const deletable = new Set();
-        const fileCard = (f) => `<div class="card"><strong>${esc(f.name)}</strong><br><span class="muted">${esc(kindOf(f.mimeType))} · ${esc(fmtDay(f.modifiedTime))}</span><br><a href="${esc(f.webViewLink || "#")}" target="_blank" rel="noopener">Open</a>${f.mimeType === "application/vnd.google-apps.folder" && deletable.has(f.id) ? ` · <form class="inline" method="post" action="/api/files/folder-delete" data-confirm2="1" data-done="Folder deleted"><input type="hidden" name="id" value="${esc(f.id)}"><button class="btn" type="submit">Delete folder</button></form>` : ""}</div>`;
+        const fileCard = (f) => `<div class="card"><strong>${esc(f.name)}</strong><br><span class="muted">${esc(kindOf(f.mimeType))} · ${esc(fmtDay(f.modifiedTime))}</span><br><a href="${esc(acctLink(f.webViewLink || "#", user))}" target="_blank" rel="noopener">Open</a>${f.mimeType === "application/vnd.google-apps.folder" && deletable.has(f.id) ? ` · <form class="inline" method="post" action="/api/files/folder-delete" data-confirm2="1" data-done="Folder deleted"><input type="hidden" name="id" value="${esc(f.id)}"><button class="btn" type="submit">Delete folder</button></form>` : ""}</div>`;
         let body = "";
         if (prov !== "google" && prov !== "microsoft") {
           body = `<div class="card"><strong>No files account connected.</strong><br><span class="muted">Connect Google or Microsoft in Connections and the app keeps everything in one folder there.</span><br><a class="btn" href="/app/connections">Go to Connections</a></div>`;
@@ -2747,7 +2766,7 @@ const server = http.createServer(async (req, res) => {
             for (const [items, sec] of [[rootKids, "Main folder"], [leadKids, "Leads"], [receiptKids, "Receipts"]]) for (const f of items) if (f.mimeType === "application/vnd.google-apps.folder") { if (!systemIds.has(f.id)) deletable.add(f.id); parentOpts.push({ id: f.id, label: sec + " / " + f.name }); }
             var createForm = `<form method="post" action="/api/files/folder-create" data-done="Folder created"><div class="card"><strong>New folder</strong><br><input type="text" name="name" placeholder="Folder name" maxlength="80" required><select name="parent">${parentOpts.map((o) => `<option value="${esc(o.id)}">${esc(o.label)}</option>`).join("")}</select><button class="btn primary" type="submit">Create folder</button><br><span class="muted">Folders can only be created and deleted inside your Agent Assistant folder.</span></div></form>`;
             const section = (title, items, empty) => `<h2>${title}</h2>` + (items.length ? items.map(fileCard).join("") : `<p class="muted">${empty}</p>`);
-            body = `<div class="card"><strong>Your Agent Assistant folder</strong><br><span class="muted">Everything the app saves lives in this one folder in your ${driveName}. Lead folders and receipts go inside it. You can open it in ${driveName} anytime, outside the app too.</span>${user.app_folder_url ? `<br><a class="btn" href="${esc(user.app_folder_url)}" target="_blank" rel="noopener">Open the folder</a>` : ""}</div>`
+            body = `<div class="card"><strong>Your Agent Assistant folder</strong><br><span class="muted">Everything the app saves lives in this one folder in your ${driveName}. Lead folders and receipts go inside it. You can open it in ${driveName} anytime, outside the app too.</span>${user.app_folder_url ? `<br><a class="btn" href="${esc(acctLink(user.app_folder_url, user))}" target="_blank" rel="noopener">Open the folder</a>` : ""}</div>`
               + (failed ? `<div class="card"><strong>Could not load your files.</strong><br><span class="muted">Give it a moment and refresh.</span></div>` : createForm + section("In the folder", rootKids, "Nothing saved at the top level yet.") + section("Leads", leadKids, "No lead folders yet. They appear here as leads are added.") + section("Receipts", receiptKids, "No receipt photos saved yet."));
           }
         }
