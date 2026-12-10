@@ -1594,7 +1594,8 @@ const server = http.createServer(async (req, res) => {
         c.stage = stage;
         c.stage_locked = true;
         c.stage_why = "You set this stage by hand.";
-        if (stage === "purchased") { c.purchased_at = new Date().toISOString(); c.is_new = false; }
+        c.is_new = false;
+        if (stage === "purchased") c.purchased_at = new Date().toISOString();
         saveStore(store);
       }
       return redirect(res, "/app/leads" + (stage === "purchased" ? "?view=past" : ""));
