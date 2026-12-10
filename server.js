@@ -1170,7 +1170,7 @@ function removeSnooze(user, mid) {
 }
 
 // ---------- Contacts / leads ----------
-const STAGE_LABELS = { lead: "Lead", represented: "Represented", "on contract": "On contract", purchased: "Past client" };
+const STAGE_LABELS = { lead: "Lead", nurture: "Nurture", represented: "Represented", "on contract": "On contract", purchased: "Past client" };
 function stageLabel(stage) { return STAGE_LABELS[stage] || "Lead"; }
 function normEmail(e) { return String(e || "").trim().toLowerCase(); }
 function normPhone(p) { return String(p || "").replace(/\D/g, "").replace(/^1(?=\d{10}$)/, ""); }
