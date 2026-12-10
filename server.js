@@ -1338,6 +1338,11 @@ function renderMailBody(text) {
     return `<a href="${u}" target="_blank" rel="noopener">${esc(label)}</a>`;
   });
 }
+function mailViewLink(user, id) {
+  if (providerFor(user, "mail") === "microsoft") return `https://outlook.office.com/mail/inbox/id/${encodeURIComponent(id)}`;
+  const email = (user && user.email) || "";
+  return `https://mail.google.com/mail/u/0/${email ? `?authuser=${encodeURIComponent(email)}` : ""}#inbox/${encodeURIComponent(id)}`;
+}
 function contactFirst(name) { const w = String(name || "").trim().split(/\s+/).filter((x) => !/^\(?test\)?$/i.test(x)); return w[0] || "there"; }
 function welcomeEmail(user, contact) {
   const first = contactFirst(contact.name);
@@ -2364,7 +2369,7 @@ const server = http.createServer(async (req, res) => {
       const doneIdSet = new Set(user.flow_done || []);
       const snoozeIds = snoozeIdSet(user);
       for (const m of emails.filter((e) => e.unread && !doneIdSet.has(e.id) && !snoozeIds.has(e.id) && !AUTOMATED_FROM.test(e.from)).slice(0, 10)) {
-        notes.push({ href: `/app/emails#mail-${esc(m.id)}`, title: `New email from ${senderName(m.from)}`, sub: m.subject });
+        notes.push({ href: `/app/emails#mail-${esc(m.id)}`, title: `New email from ${senderName(m.from)}`, sub: m.subject, kind: "email", view: mailViewLink(user, m.id) });
       }
       const head = (title) => `
         <p class="row"><a class="back" href="/app">&larr; Home</a><a class="brandrow" href="/app"><img src="/logo.webp" alt="">Agent Assistant</a></p>
@@ -2422,7 +2427,7 @@ const server = http.createServer(async (req, res) => {
         ${head("Notifications")}
         ${errCard}
         ${pendCards}
-        ${restNotes.length ? restNotes.map((n) => `<a class="note" href="${n.href}"><span class="ntitle">${esc(n.title)}</span><br><span class="muted">${esc(n.sub)}</span></a>`).join("") : (user.pending_emails || []).length ? "" : `<p class="muted">Nothing needs you right now.</p>`}
+        ${restNotes.length ? restNotes.map((n) => n.kind === "email" && n.view ? `<div class="note"><a href="${n.href}" style="text-decoration:none;color:inherit"><span class="ntitle">${esc(n.title)}</span><br><span class="muted">${esc(n.sub)}</span></a><br><a class="btn" href="${n.view}" target="_blank" rel="noopener" style="margin-top:8px">View</a></div>` : `<a class="note" href="${n.href}"><span class="ntitle">${esc(n.title)}</span><br><span class="muted">${esc(n.sub)}</span></a>`).join("") : (user.pending_emails || []).length ? "" : `<p class="muted">Nothing needs you right now.</p>`}
       `));
       }
 
@@ -2877,7 +2882,8 @@ const server = http.createServer(async (req, res) => {
         } else if (!queue.length) {
           inner = `<div class="card"><strong>That is everything.</strong><br><span class="muted">You have opened and dealt with every unread email in this pass${handledHere ? ` (${handledHere} handled)` : ""}${skips.length ? `, with ${skips.length} skipped` : ""}. Anything still marked unread in Gmail catches up shortly.</span>${skips.length ? `<br><form class="inline" method="post" action="/api/flow/reset"><button class="btn" type="submit">Review the skipped ones</button></form>` : ""}</div>`;
         } else {
-          const cur = queue[0];
+          const focusId = url.searchParams.get("focus");
+          const cur = (focusId && queue.find((m) => m.id === focusId)) || queue[0];
           let full = null;
           try { full = await mailFull(store, user, cur.id); } catch {}
           let sumText = (user.summaries || {})[cur.id] || "";
