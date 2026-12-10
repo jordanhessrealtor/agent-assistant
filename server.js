@@ -168,6 +168,7 @@ function page(title, body) {
   .card { background: #ffffff; border: 1px solid #eadfce; border-radius: 14px; padding: 14px 16px; margin: 10px 0; box-shadow: 0 2px 8px rgba(10,31,60,0.05); }
   .btn { display: inline-block; padding: 12px 18px; border-radius: 10px; border: 1px solid #ddd3ba; background: #ffffff; color: #1c2430; text-decoration: none; font-weight: 600; }
   .btn.working { background: #c9a227 !important; border-color: #c9a227 !important; color: #1c2430 !important; }
+  button, .btn, summary, select, input[type="checkbox"], input[type="radio"] { cursor: pointer; }
   .btn.primary { background: #0a1f3c; color: #fff; border-color: #0a1f3c; }
   .auth { max-width: 420px; margin: 5vh auto 0; text-align: center; }
   .brand { font-family: "Sora", system-ui, sans-serif; font-weight: 800; font-size: 2.1rem; letter-spacing: -0.02em; margin: 0.1em 0 0; }
