@@ -159,13 +159,14 @@ function page(title, body) {
 <meta name="theme-color" content="#0a1f3c">
 <title>${esc(title)}</title>
 <style>
-  :root { color-scheme: light dark; }
-  body { font-family: system-ui, -apple-system, sans-serif; margin: 0; padding: 20px; max-width: 640px; margin-inline: auto; line-height: 1.45; }
+  :root { color-scheme: light; }
+  body { font-family: system-ui, -apple-system, sans-serif; margin: 0; padding: 20px 20px 96px; max-width: 640px; margin-inline: auto; line-height: 1.45; background: #f7f3ec; color: #1c2430; }
+  a { color: #14509e; }
   h1 { font-size: 1.5rem; margin: 0.2em 0; } h2 { font-size: 1.1rem; margin-top: 1.4em; }
-  .eyebrow { text-transform: uppercase; letter-spacing: 0.08em; font-size: 0.75rem; opacity: 0.7; }
-  .card { border: 1px solid rgba(127,127,127,0.35); border-radius: 12px; padding: 14px 16px; margin: 10px 0; }
-  .btn { display: inline-block; padding: 12px 18px; border-radius: 10px; border: 1px solid rgba(127,127,127,0.4); text-decoration: none; font-weight: 600; }
-  .btn.primary { background: #1a73e8; color: #fff; border-color: #1a73e8; }
+  .eyebrow { text-transform: uppercase; letter-spacing: 0.08em; font-size: 0.75rem; color: #8a7f63; font-weight: 700; }
+  .card { background: #ffffff; border: 1px solid #eadfce; border-radius: 14px; padding: 14px 16px; margin: 10px 0; box-shadow: 0 2px 8px rgba(10,31,60,0.05); }
+  .btn { display: inline-block; padding: 12px 18px; border-radius: 10px; border: 1px solid #ddd3ba; background: #ffffff; color: #1c2430; text-decoration: none; font-weight: 600; }
+  .btn.primary { background: #0a1f3c; color: #fff; border-color: #0a1f3c; }
   .auth { max-width: 420px; margin: 5vh auto 0; text-align: center; }
   .brand { font-family: "Sora", system-ui, sans-serif; font-weight: 800; font-size: 2.1rem; letter-spacing: -0.02em; margin: 0.1em 0 0; }
   .brand .accent { color: #1a73e8; }
@@ -177,13 +178,13 @@ function page(title, body) {
   .or::before, .or::after { content: ""; flex: 1; border-top: 1px solid rgba(127,127,127,0.4); }
   .muted { opacity: 0.75; font-size: 0.9rem; }
   .tiles { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-top: 14px; }
-  .tile { position: relative; display: block; border: 1px solid rgba(127,127,127,0.35); border-radius: 16px; padding: 18px 16px; text-decoration: none; color: inherit; background: rgba(127,127,127,0.06); }
+  .tile { position: relative; display: block; border: 1px solid #eadfce; border-radius: 16px; padding: 18px 16px; text-decoration: none; color: inherit; background: #ffffff; box-shadow: 0 2px 8px rgba(10,31,60,0.05); }
   .tile .tic { font-size: 1.7rem; line-height: 1; }
   .tile .tname { font-family: "Sora", system-ui, sans-serif; font-weight: 700; font-size: 1.05rem; margin-top: 8px; }
   .tile .tsub { opacity: 0.75; font-size: 0.85rem; margin-top: 2px; }
   .badge { position: absolute; top: 10px; right: 10px; background: #d93025; color: #fff; border-radius: 999px; min-width: 23px; height: 23px; display: flex; align-items: center; justify-content: center; font-size: 0.78rem; font-weight: 700; padding: 0 6px; box-sizing: border-box; }
-  .note { display: block; border: 1px solid rgba(127,127,127,0.35); border-left: 4px solid #1a73e8; border-radius: 12px; padding: 12px 14px; margin: 10px 0; text-decoration: none; color: inherit; }
-  .banner { display: block; border: 1px solid rgba(127,127,127,0.35); border-left: 6px solid #d93025; border-radius: 12px; padding: 16px; margin: 12px 0; text-decoration: none; color: inherit; }
+  .note { display: block; background: #ffffff; border: 1px solid #eadfce; border-left: 4px solid #c9a227; border-radius: 12px; padding: 12px 14px; margin: 10px 0; text-decoration: none; color: inherit; box-shadow: 0 2px 8px rgba(10,31,60,0.05); }
+  .banner { display: block; background: #ffffff; border: 1px solid #eadfce; border-left: 6px solid #c9a227; border-radius: 12px; padding: 16px; margin: 12px 0; text-decoration: none; color: inherit; box-shadow: 0 2px 8px rgba(10,31,60,0.06); }
   .banner .btitle { font-size: 1.12rem; font-weight: 700; }
   .banner.allclear { border-left-color: #188038; }
   .note .ntitle { font-weight: 600; }
@@ -205,17 +206,17 @@ function page(title, body) {
   @media (prefers-reduced-motion: reduce) { .ghostwave { animation: none !important; } }
   .calgrid { display: grid; grid-template-columns: repeat(7, 1fr); gap: 4px; margin: 10px 0; }
   .caldow { text-align: center; font-size: 0.75rem; opacity: 0.65; padding: 2px 0; }
-  .calcell { position: relative; display: block; text-align: center; padding: 9px 0 7px; border: 1px solid rgba(127,127,127,0.3); border-radius: 9px; text-decoration: none; color: inherit; font-weight: 600; }
+  .calcell { position: relative; display: block; text-align: center; padding: 9px 0 7px; border: 1px solid #eadfce; background: #ffffff; border-radius: 9px; text-decoration: none; color: inherit; font-weight: 600; }
   .calcell.empty { border: none; }
-  .calcell.today { border-color: #1a73e8; }
-  .calcell.sel { background: #1a73e8; color: #fff; }
+  .calcell.today { border-color: #c9a227; border-width: 2px; }
+  .calcell.sel { background: #0a1f3c; color: #fff; }
   .caln { position: absolute; top: 2px; right: 5px; font-size: 0.68rem; font-weight: 700; opacity: 0.85; }
   .stlogo { font-family: "Sora", system-ui, sans-serif; font-weight: 800; font-size: 1.65rem; letter-spacing: -0.5px; color: #0b5cad; }
   .stlogo span { color: #57b6e5; }
   .tile .stlogo { font-size: 1.12rem; letter-spacing: -0.3px; }
   .back { text-decoration: none; font-size: 0.95rem; }
   ul { padding-left: 1.1em; } li { margin: 0.35em 0; }
-  input[type=email], input[type=text], input[type=password], input[type=datetime-local], input[type=date], input[type=time], textarea { width: 100%; padding: 10px; border-radius: 8px; border: 1px solid rgba(127,127,127,0.5); box-sizing: border-box; font: inherit; margin: 4px 0; }
+  input[type=email], input[type=text], input[type=password], input[type=datetime-local], input[type=date], input[type=time], input[type=tel], textarea, select { width: 100%; padding: 10px; border-radius: 8px; border: 1px solid #ddd3ba; background: #ffffff; color: #1c2430; box-sizing: border-box; font: inherit; margin: 4px 0; }
   textarea { margin: 8px 0; }
   form.inline { display: flex; gap: 8px; } form.inline input { flex: 1; }
   form.ifl { display: inline; }
@@ -223,6 +224,10 @@ function page(title, body) {
   .acts select { width: auto; }
   .row { display: flex; justify-content: space-between; gap: 12px; align-items: baseline; }
   .done { text-decoration: line-through; opacity: 0.6; }
+  .tabbar { position: fixed; left: 50%; transform: translateX(-50%); bottom: 10px; width: min(608px, calc(100% - 20px)); background: #0a1f3c; border-radius: 18px; display: flex; justify-content: space-around; padding: 8px 4px calc(8px + env(safe-area-inset-bottom)); box-shadow: 0 10px 30px rgba(10,31,60,0.35); z-index: 50; box-sizing: border-box; }
+  .tabbar a { color: #aebdd0; text-decoration: none; font-size: 0.68rem; text-align: center; padding: 4px 8px; line-height: 1.25; }
+  .tabbar a .tic2 { font-size: 1.15rem; display: block; }
+  .tabbar a.on { color: #ffffff; font-weight: 700; }
 </style></head><body>${body}</body></html>`;
 }
 function sendHtml(res, status, html) {
@@ -1811,6 +1816,12 @@ const server = http.createServer(async (req, res) => {
 
     const appPaths = ["/app", "/app/emails", "/app/calendar", "/app/leads", "/app/connections", "/app/flow", "/app/files", "/app/settings", "/app/ooo", "/app/notifications"];
     if (appPaths.includes(url.pathname)) {
+      const tabbarFor = (p) => {
+        const key = p === "/app" || p === "/app/notifications" ? "today" : p === "/app/emails" || p === "/app/flow" ? "emails" : p === "/app/calendar" ? "calendar" : p === "/app/leads" ? "leads" : "more";
+        const tab = (href, icon, label, k) => `<a href="${href}"${key === k ? ` class="on"` : ""}><span class="tic2">${icon}</span>${label}</a>`;
+        return `<nav class="tabbar">${tab("/app", "🏠", "Today", "today")}${tab("/app/emails", "📧", "Emails", "emails")}${tab("/app/calendar", "📅", "Calendar", "calendar")}${tab("/app/leads", "🎯", "Leads", "leads")}${tab("/app/settings", "⚙️", "More", "more")}</nav>`;
+      };
+      const sendApp = (html) => sendHtml(res, 200, html.replace("</body>", `${tabbarFor(url.pathname)}</body>`));
       const needsData = url.pathname !== "/app/leads" && url.pathname !== "/app/connections" && url.pathname !== "/app/flow" && url.pathname !== "/app/files" && url.pathname !== "/app/settings" && url.pathname !== "/app/ooo";
       let events = [], emails = [], candidates = [], dataError = "";
       if (needsData) {
@@ -1878,6 +1889,11 @@ const server = http.createServer(async (req, res) => {
 
       if (url.pathname === "/app") {
         const badge = (n) => (n > 0 ? `<span class="badge">${n}</span>` : "");
+        const tzNow = new Date();
+        const dateLine = tzNow.toLocaleDateString("en-US", { weekday: "long", month: "short", day: "numeric", timeZone: DEFAULT_TZ });
+        const hourNow = Number(tzNow.toLocaleString("en-US", { hour: "numeric", hour12: false, timeZone: DEFAULT_TZ })) % 24;
+        const greeting = hourNow < 12 ? "Good morning" : hourNow < 18 ? "Good afternoon" : "Good evening";
+        const firstName = esc((user.name || user.email || "there").split(" ")[0]);
         const nowMs2 = Date.now();
         const eventsLeft = events.filter((ev) => {
           const endIso = (ev.end && (ev.end.dateTime || ev.end.date)) || "";
@@ -1888,10 +1904,10 @@ const server = http.createServer(async (req, res) => {
           const t = new Date(iso).getTime();
           return isNaN(t) || t > nowMs2;
         });
-        return sendHtml(res, 200, page("Today", `
-        <p class="eyebrow">Agent Assistant</p>
-        <h1>Today</h1>
-        <p class="muted">Signed in as ${esc(user.name || user.email)}. <a href="/auth/signout">Sign out</a></p>
+        return sendApp(page("Today", `
+        <p class="eyebrow">${esc(dateLine)}</p>
+        <h1>${greeting}, ${firstName}</h1>
+        <p class="muted">${notes.length ? `${notes.length} thing${notes.length === 1 ? "" : "s"} need${notes.length === 1 ? "s" : ""} you. The rest is handled.` : "Here is your day at a glance."} <a href="/auth/signout">Sign out</a></p>
         ${errCard}
         ${notes.length ? `<div class="ghostwrap"><img class="ghostwave" id="ghost" src="/logo.webp" alt="Your assistant"><a class="banner" href="${notes[0].href}"><span class="btitle">${esc(notes[0].title)}</span><br><span class="muted">${esc(notes[0].sub)}</span>${notes.length > 1 ? `<br><span class="muted">+${notes.length - 1} more waiting</span>` : ""}</a></div><script>(function () { var g = document.getElementById("ghost"); if (!g) return; if (window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches) return; var moves = ["move-wave", "move-bounce", "move-tip"]; function play() { var m = moves[Math.floor(Math.random() * moves.length)]; g.classList.remove("move-wave", "move-bounce", "move-tip"); void g.offsetWidth; g.classList.add(m); setTimeout(play, 2600 + Math.random() * 3400); } setTimeout(play, 700); })();</script>` : `<div class="banner allclear"><span class="btitle">All caught up</span><br><span class="muted">Nothing needs you right now.</span></div>`}
         <p><a class="btn ${notes.length ? "primary" : ""}" href="/app/notifications">🔔 Notifications${notes.length ? ` · ${notes.length} waiting` : ""}</a></p>
@@ -1909,7 +1925,7 @@ const server = http.createServer(async (req, res) => {
       }
 
       if (url.pathname === "/app/notifications") {
-        return sendHtml(res, 200, page("Notifications", `
+        return sendApp(page("Notifications", `
         ${head("Notifications")}
         ${errCard}
         ${notes.length ? notes.map((n) => `<a class="note" href="${n.href}"><span class="ntitle">${esc(n.title)}</span><br><span class="muted">${esc(n.sub)}</span></a>`).join("") : `<p class="muted">Nothing needs you right now.</p>`}
@@ -1921,7 +1937,7 @@ const server = http.createServer(async (req, res) => {
         const doneSet = new Set(user.flow_done || []);
         const activeMail = emails.filter((m) => m.unread && !doneSet.has(m.id) && !skipSet.has(m.id));
         const skippedMail = emails.filter((m) => m.unread && !doneSet.has(m.id) && skipSet.has(m.id));
-        return sendHtml(res, 200, page("Emails", `
+        return sendApp(page("Emails", `
         ${head("Emails")}
         ${errCard}
         <p><a class="btn primary" href="/app/flow" style="display:block;text-align:center;text-decoration:none">Work through unread emails, one at a time</a></p>
@@ -1977,7 +1993,7 @@ const server = http.createServer(async (req, res) => {
         }
         const dayEvents = byDay[selDay] || [];
         const selLabel = new Date(selDay + "T12:00:00Z").toLocaleDateString("en-US", { weekday: "long", month: "long", day: "numeric", timeZone: "UTC" });
-        return sendHtml(res, 200, page("Calendar", `
+        return sendApp(page("Calendar", `
         ${head("Calendar")}
         ${errCard}
         <h2>Calendar today</h2>
@@ -2035,7 +2051,7 @@ const server = http.createServer(async (req, res) => {
             <form class="ifl" method="post" action="/api/contacts/delete" onsubmit="return confirm('Delete this person and their follow-ups for good?')"><input type="hidden" name="id" value="${c.id}"><button class="btn" type="submit">Delete</button></form>
           </div>
         </div>`;
-        return sendHtml(res, 200, page("Leads", `
+        return sendApp(page("Leads", `
         ${head("Leads")}
         <p>${view === "past" ? `<a href="/app/leads">Leads</a> · <strong>Past clients</strong>` : `<strong>Leads</strong> · <a href="/app/leads?view=past">Past clients</a>`}</p>
         <input type="search" id="lead-search" placeholder="Search by name, phone, email, source, or note">
@@ -2094,7 +2110,7 @@ const server = http.createServer(async (req, res) => {
         const chk = (v) => (v !== false ? " checked" : "");
         const winS = oooWindow(user);
         const oooState = !user.ooo || !user.ooo.enabled ? "Off" : winS && Date.now() >= winS.startMs && Date.now() <= winS.endMs ? "On right now" : "Switch on, outside its dates";
-        return sendHtml(res, 200, page("Settings", `
+        return sendApp(page("Settings", `
         ${head("Settings")}
         <h2>Notifications on this device</h2>
         <div class="card"><span class="muted" id="pushstatus">Checking this device…</span><br><button class="btn" id="pushbtn" type="button" style="display:none">Turn on notifications</button> <button class="btn" id="pushtest" type="button" style="display:none">Send a test</button></div>
@@ -2169,7 +2185,7 @@ const server = http.createServer(async (req, res) => {
         const fmtInstant = (ms) => new Date(ms).toLocaleString("en-US", { weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit", timeZone: DEFAULT_TZ });
         const statusLine = !o.enabled ? "Out of office is off." : active ? `On right now, through ${esc(fmtInstant(winO.endMs))}.` : winO ? `Switch is on. Your window is ${esc(fmtInstant(winO.startMs))} to ${esc(fmtInstant(winO.endMs))}.` : "Switch is on, but the dates need a fix.";
         const defaultMsg = "Hi, thanks for your email. I am out of the office and will reply when I return. If you need help sooner, please call me.";
-        return sendHtml(res, 200, page("Out of office", `
+        return sendApp(page("Out of office", `
         ${head("Out of office")}
         <div class="card"><strong>${statusLine}</strong><br><span class="muted">While it is on, each person who emails you gets your message once. Newsletters and automated mail never get a reply. Replies go out within about 15 minutes.</span></div>
         <form method="post" action="/api/ooo">
@@ -2195,7 +2211,7 @@ const server = http.createServer(async (req, res) => {
         try { files = await filesList(store, user, q); } catch (e) { driveError = String(e.message || e); }
         const kindOf = (mt) => mt === "application/vnd.google-apps.folder" ? "Folder" : mt === "application/vnd.google-apps.document" ? "Google Doc" : mt === "application/vnd.google-apps.spreadsheet" ? "Google Sheet" : mt === "application/vnd.google-apps.presentation" ? "Google Slides" : mt === "application/pdf" ? "PDF" : (mt || "").startsWith("image/") ? "Image" : "File";
         const fmtDay = (iso) => (iso ? new Date(iso).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric", timeZone: DEFAULT_TZ }) : "");
-        return sendHtml(res, 200, page("Files", `
+        return sendApp(page("Files", `
         ${head("Files")}
         <form method="get" action="/app/files">
           <input type="text" name="q" placeholder="Search your files by name" value="${esc(q)}">
@@ -2257,7 +2273,7 @@ const server = http.createServer(async (req, res) => {
         <form class="inline" method="post" action="/api/flow/done"><input type="hidden" name="mid" value="${esc(cur.id)}"><button class="btn primary" type="submit">Done, next email</button></form>
         <form class="inline" method="post" action="/api/flow/skip"><input type="hidden" name="mid" value="${esc(cur.id)}"><button class="btn" type="submit">Skip for now</button></form>`;
         }
-        return sendHtml(res, 200, page("Inbox flow", `
+        return sendApp(page("Inbox flow", `
         ${head("Inbox flow")}
         ${inner}
         <p><a href="/app/emails">See the full email list instead</a></p>
@@ -2265,7 +2281,7 @@ const server = http.createServer(async (req, res) => {
       }
 
       if (url.pathname === "/app/connections") {
-        return sendHtml(res, 200, page("Connections", `
+        return sendApp(page("Connections", `
         ${head("Connections")}
         <div class="card"><strong>Google:</strong> ${googleConnected(user) ? `connected as ${esc(user.google_email || user.email)}<br><span class="muted">Gmail, Google Calendar, and Drive. The app never sees your Google password.</span>` : `not connected.<br><span class="muted">Connect Google to use Gmail, Google Calendar, and Drive here, whatever you signed in with.</span><br><a class="btn" href="/connect/google">Connect Google</a>`}</div>
         <div class="card"><strong>Microsoft:</strong> ${msConnected(user) ? `connected as ${esc(user.ms.email)}<br><span class="muted">Outlook mail, Outlook calendar, and OneDrive. The app never sees your Microsoft password.</span><br><a class="btn" href="/auth/disconnect-ms">Disconnect Microsoft</a>` : MS_CLIENT_ID ? `not connected.<br><span class="muted">Connect Microsoft to use Outlook mail, Outlook calendar, and OneDrive here, whatever you signed in with.</span><br><a class="btn" href="/auth/microsoft">Connect Microsoft</a>` : `<span class="muted">not switched on for this app yet.</span>`}</div>
