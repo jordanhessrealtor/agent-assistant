@@ -1359,6 +1359,26 @@ function reviewEmail(user, contact) {
   if (links.realtor) lines.push(`Realtor.com: ${links.realtor}`);
   return { subject: `Congratulations on your new home, ${first}!`, body: `Hi ${first},\n\nCongratulations again on closing. It was a pleasure helping you get there.\n\nIf you have a minute, a review really helps. It helps my business, and it helps the next family find the right agent. You can leave one here:\n${lines.length ? lines.join("\n") : "(Your review links go here once you add them in Settings.)"}\n\nThank you for trusting me with your move.\n\n${agent}` };
 }
+function defaultCheckin(user, c) {
+  const first = contactFirst(c.name);
+  const agentFirst = String(user.name || "your agent").split(" ")[0];
+  const note = (c.note || "").trim();
+  let middle;
+  if (c.stage === "purchased") middle = "How is the house treating you? I hope you are settling in well and making it your own.";
+  else if (c.stage === "on contract") middle = "How are you feeling with everything moving along? If anything comes up, or you need anything from me before closing, I am right here.";
+  else if (c.stage === "represented") middle = "How is the home search treating you? If you want to get out and look at anything, or if what you are looking for has changed at all, I am happy to adjust and keep hunting.";
+  else if (note) middle = `Last time we talked, you were looking at ${note}. Are you still shopping around, or have your plans changed since then?`;
+  else middle = "Are you still thinking about buying, or have your plans changed since we last talked?";
+  const body = `Hi ${first}, I was thinking of you and wanted to check in. How have you been?
+
+${middle}
+
+No pressure at all either way. I just wanted to reach out personally, and I am happy to help however I can.
+
+Take care,
+${agentFirst}`;
+  return { subject: "Checking in", body };
+}
 function queuePendingEmail(user, contact, kind, why) {
   const flag = kind === "welcome" ? "welcome_state" : "review_state";
   if (!contact || contact[flag]) return false;
@@ -2590,6 +2610,7 @@ const server = http.createServer(async (req, res) => {
             ${c.is_new ? `<form class="ifl" method="post" action="/api/contacts/dismiss" data-done="Dismissed"><input type="hidden" name="id" value="${c.id}"><button class="btn" type="submit">Dismiss</button></form>` : ""}
           </div>
           ${c.email ? `<details><summary>Email</summary><form method="post" action="/api/contacts/email" data-done="Email sent"><input type="hidden" name="id" value="${c.id}"><input type="text" name="subject" placeholder="Subject"><textarea name="body" rows="5" id="email-${c.id}" placeholder="Write your email"></textarea><button class="btn" type="button" data-mic="email-${c.id}">🎤 Speak</button> <button class="btn primary" type="submit">Send email</button></form></details>` : ""}
+          ${c.email ? (() => { const ck = defaultCheckin(user, c); return `<details><summary>Check in</summary><form method="post" action="/api/contacts/email" data-done="Check-in sent"><input type="hidden" name="id" value="${c.id}"><input type="text" name="subject" value="${esc(ck.subject)}"><textarea name="body" rows="7" id="checkin-${c.id}">${esc(ck.body)}</textarea><button class="btn" type="button" data-mic="checkin-${c.id}">🎤 Speak</button> <button class="btn primary" type="submit">Send check-in</button></form></details>`; })() : ""}
           ${c.is_new && c.email ? `<details><summary>Send the intro email</summary><form method="post" action="/api/contacts/intro" data-done="Intro email sent"><input type="hidden" name="id" value="${c.id}"><textarea name="body" rows="6">${esc(defaultIntro(user, c))}</textarea><button class="btn primary" type="submit">Send intro email</button></form></details>` : ""}
           ${c.is_new && !c.email ? `<p class="muted">No email on file, so no intro email. Call or text them, then tap Mark contacted.</p>` : ""}
           <details><summary>Edit</summary><form method="post" action="/api/contacts/edit" data-done="Lead saved"><input type="hidden" name="id" value="${c.id}"><input type="text" name="name" value="${esc(c.name)}"><input type="tel" name="phone" value="${esc(c.phone)}" placeholder="Phone"><input type="email" name="email" value="${esc(c.email)}" placeholder="Email"><select name="source">${sourceOptions(c.source)}</select><input type="text" name="note" value="${esc(c.note)}" placeholder="What they asked about"><button class="btn primary" type="submit">Save changes</button></form></details>
