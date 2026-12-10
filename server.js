@@ -1243,13 +1243,29 @@ function sourceOptions(current) {
   const extra = current && cur && !defs.includes(cur.label) ? `<option value="${esc(current)}" selected>${esc(current)}</option>` : "";
   return extra + defs.map((d) => `<option value="${d}"${cur && cur.label === d ? " selected" : ""}>${d}</option>`).join("");
 }
+const DEFAULT_INTRO_TEMPLATE = "Hi {first}, this is {agent}. {opening} I am happy to answer any questions you have right away, or set up a showing for a time and day that works for us.";
+async function aiImproveIntro(user, text) {
+  const system = "You help a real estate agent polish the template for their first intro email to a new lead. Rewrite it warmer, clearer, and more natural, and keep it short, three to five sentences. Keep every {placeholder} exactly as written and spelled the same, including {first}, {agent}, {opening}, {source}, and {property}. Do not add new placeholders and do not drop the ones that are there. Return only the improved template text, with no quotes and no explanation.";
+  const r = await fetch("https://api.anthropic.com/v1/messages", {
+    method: "POST",
+    headers: { "x-api-key": user.ai_key, "anthropic-version": "2023-06-01", "Content-Type": "application/json" },
+    signal: AbortSignal.timeout(30000),
+    body: JSON.stringify({ model: user.prefs && user.prefs.ai_model === "smart" ? "claude-sonnet-4-5" : AI_MODEL, max_tokens: 500, system, messages: [{ role: "user", content: text }] }),
+  });
+  if (!r.ok) throw new Error("ai " + r.status);
+  const data = await r.json();
+  const out = (data.content || []).map((b) => b.text || "").join("").trim();
+  if (!out) throw new Error("empty ai reply");
+  if (text.includes("{first}") && !out.includes("{first}")) return text;
+  if (text.includes("{opening}") && !out.includes("{opening}")) return text;
+  return out;
+}
 function defaultIntro(user, c) {
-  const tpl = (user.prefs && user.prefs.intro_template) || "";
+  const tpl = ((user.prefs && user.prefs.intro_template) || "").trim() || DEFAULT_INTRO_TEMPLATE;
   const cleanName = (c.name || "").replace(/^test\b[\s:,-]*/i, "").replace(/\s*\(test\)\s*$/i, "").trim();
   const first = (cleanName.split(/\s+/)[0] || "there");
   const info = sourceInfo(c.source);
-  if (tpl) return tpl.split("{first}").join(first).split("{name}").join(cleanName).split("{source}").join(info.key === "other" ? (c.source || "your inquiry") : info.label).split("{property}").join(c.note || "");
-  return `Hi ${first}, this is ${user.name || "your agent"}. ${info.opening(c.note || "")} I am happy to answer any questions you have right away, or set up a showing for a time and day that works for us.`;
+  return tpl.split("{first}").join(first).split("{name}").join(cleanName).split("{agent}").join(user.name || "your agent").split("{source}").join(info.key === "other" ? (c.source || "your inquiry") : info.label).split("{property}").join(c.note || "").split("{opening}").join(info.opening(c.note || ""));
 }
 async function sendGmailNew(store, user, to, subject, bodyText) {
   const headers = [`To: ${to}`, `Subject: ${subject}`, "Content-Type: text/plain; charset=UTF-8"];
@@ -1811,6 +1827,15 @@ const server = http.createServer(async (req, res) => {
       if (["google", "zillow", "realtor"].includes(which)) user.review_links[which] = (body.get("link") || "").trim();
       saveStore(store);
       return redirect(res, "/app/settings");
+    }
+    if (url.pathname === "/api/settings/intro-ai" && req.method === "POST") {
+      const body = await readBody(req);
+      const text = (body.get("text") || "").trim();
+      res.writeHead(200, { "Content-Type": "application/json" });
+      if (!user.ai_key) return res.end(JSON.stringify({ ok: false, error: "Add your Claude key in Connections first, then AI can help with the wording." }));
+      if (!text) return res.end(JSON.stringify({ ok: false, error: "The draft box is empty." }));
+      try { return res.end(JSON.stringify({ ok: true, text: await aiImproveIntro(user, text) })); }
+      catch (e) { return res.end(JSON.stringify({ ok: false, error: "AI could not improve it just now. Try again in a bit." })); }
     }
     if (url.pathname === "/api/settings/prefs" && req.method === "POST") {
       const body = await readBody(req);
@@ -2736,8 +2761,9 @@ const server = http.createServer(async (req, res) => {
           </div>
           <h2>New lead intro email</h2>
           <div class="card">
-          <span class="muted">Used when you send an intro from the Leads page. Write {first} for their first name, {name} for their full name, {source} for where they came from, and {property} for what they asked about. Leave it blank to use the built in wording.</span>
-          <textarea name="intro_template" rows="5" placeholder="Hi {first}, this is...">${esc(prefs.intro_template || "")}</textarea>
+          <span class="muted">This is the draft the app starts from when you send an intro from the Leads page. Change any of it. {first} is their first name, {name} their full name, {agent} your name, {source} where they came from, {property} what they asked about, and {opening} is a sentence the app writes to fit where they came from.</span>
+          <textarea name="intro_template" rows="5" placeholder="Hi {first}, this is...">${esc(prefs.intro_template || DEFAULT_INTRO_TEMPLATE)}</textarea>
+          <button class="btn" type="button" id="ai-intro-btn">Improve with AI</button> <span class="muted" id="ai-intro-status"></span>
           </div>
           <button class="btn primary" type="submit">Save settings</button>
         </form>
@@ -2746,6 +2772,9 @@ const server = http.createServer(async (req, res) => {
         <span class="muted">Your review page links. When a client closes, the app drafts their review ask email with these in it and asks you before sending. Paste a link and tap Save link. It stays here so you can see it is saved.</span>
         ${[["google", "Google"], ["zillow", "Zillow"], ["realtor", "Realtor.com"]].map(([k, label]) => `<form method="post" action="/api/settings/review-link" data-done="Link saved"><input type="hidden" name="which" value="${k}"><label class="flabel">${label}</label><div class="linkrow"><input type="url" name="link" value="${esc((user.review_links || {})[k] || "")}" placeholder="https://..."><button class="btn" type="submit">Save link</button></div></form>`).join("")}
         </div>
+        <script>
+        (function () { var btn = document.getElementById("ai-intro-btn"); if (!btn) return; var ta = document.querySelector("textarea[name=intro_template]"); var st = document.getElementById("ai-intro-status"); btn.addEventListener("click", function () { btn.disabled = true; st.textContent = "Thinking..."; fetch("/api/settings/intro-ai", { method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" }, body: "text=" + encodeURIComponent(ta.value) }).then(function (r) { return r.json(); }).then(function (d) { btn.disabled = false; if (d && d.ok) { ta.value = d.text; st.textContent = "Improved. Give it a read, then tap Save settings."; } else { st.textContent = (d && d.error) || "That did not work. Try again."; } }).catch(function () { btn.disabled = false; st.textContent = "That did not work. Try again."; }); }); })();
+        </script>
         <h2>Out of office</h2>
         <div class="card"><strong>Status:</strong> ${esc(oooState)}<br><span class="muted">Set your dates, hours, and the reply message.</span><br><a href="/app/ooo">Open out of office</a></div>
         <h2>Account</h2>
