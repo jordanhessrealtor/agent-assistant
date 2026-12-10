@@ -1202,7 +1202,7 @@ function addContact(user, fields) {
     name: (fields.name || "").trim() || "(no name)",
     phone: (fields.phone || "").trim(),
     email: (fields.email || "").trim(),
-    source: (fields.source || "").trim(),
+    source: (fields.source || "").trim() ? sourceInfo(fields.source).label : "",
     note: (fields.note || "").trim(),
     stage: "lead",
     stage_locked: false,
@@ -1215,12 +1215,33 @@ function addContact(user, fields) {
   contactsOf(user).push(c);
   return { contact: c, created: true };
 }
+function sourceInfo(raw) {
+  const s = String(raw || "").toLowerCase();
+  const has = (...ws) => ws.some((w) => s.includes(w));
+  if (has("zillow")) return { key: "zillow", label: "Zillow", opening: (n) => `I saw you were looking at homes on Zillow${n ? `, including ${n}` : ""}, and I wanted to introduce myself.` };
+  if (has("realtor")) return { key: "realtor", label: "Realtor.com", opening: (n) => `I saw you were looking at homes on Realtor.com${n ? `, including ${n}` : ""}, and I wanted to introduce myself.` };
+  if (has("homes")) return { key: "homes", label: "Homes.com", opening: (n) => `I saw you were looking at homes on Homes.com${n ? `, including ${n}` : ""}, and I wanted to introduce myself.` };
+  if (has("facebook", "fb")) return { key: "facebook", label: "Facebook", opening: (n) => `I got your message on Facebook${n ? ` about ${n}` : ""}, and I wanted to reach out.` };
+  if (has("sign")) return { key: "sign", label: "Sign call", opening: (n) => `Thanks for calling on ${n || "one of my listings"}.` };
+  if (has("past client")) return { key: "pastclient", label: "Past client", opening: () => `Great to reconnect. I wanted to check in and see how you are doing.` };
+  if (has("referr")) return { key: "referral", label: "Referral", opening: (n) => `You were referred to me${n ? ` about ${n}` : ""}, and I wanted to introduce myself.` };
+  if (has("personal")) return { key: "personal", label: "Personal lead", opening: (n) => `I wanted to reach out personally${n ? ` about ${n}` : ""} and introduce myself.` };
+  if (has("website", "web")) return { key: "website", label: "Website", opening: (n) => `I saw your request come through my website${n ? ` about ${n}` : ""}, and I wanted to reach out.` };
+  return { key: "other", label: String(raw || "").trim() || "Other", opening: (n) => `I got your contact info${n ? ` and saw you were interested in ${n}` : ""}, and I wanted to reach out.` };
+}
+function sourceOptions(current) {
+  const defs = ["Zillow", "Realtor.com", "Homes.com", "Facebook", "Personal lead", "Sign call", "Past client", "Referral", "Website", "Other"];
+  const cur = current ? sourceInfo(current) : null;
+  const extra = current && cur && !defs.includes(cur.label) ? `<option value="${esc(current)}" selected>${esc(current)}</option>` : "";
+  return extra + defs.map((d) => `<option value="${d}"${cur && cur.label === d ? " selected" : ""}>${d}</option>`).join("");
+}
 function defaultIntro(user, c) {
   const tpl = (user.prefs && user.prefs.intro_template) || "";
   const cleanName = (c.name || "").replace(/^test\b[\s:,-]*/i, "").replace(/\s*\(test\)\s*$/i, "").trim();
   const first = (cleanName.split(/\s+/)[0] || "there");
-  if (tpl) return tpl.split("{first}").join(first).split("{name}").join(cleanName).split("{source}").join(c.source || "your inquiry").split("{property}").join(c.note || "");
-  return `Hi ${first}, this is ${user.name || "your agent"}. I got your contact info from ${c.source || "a lead alert"}${c.note ? `, and I see you were interested in ${c.note}` : ""}. I am happy to answer any questions you have right away, or set up a showing for a time and day that works for us.`;
+  const info = sourceInfo(c.source);
+  if (tpl) return tpl.split("{first}").join(first).split("{name}").join(cleanName).split("{source}").join(info.key === "other" ? (c.source || "your inquiry") : info.label).split("{property}").join(c.note || "");
+  return `Hi ${first}, this is ${user.name || "your agent"}. ${info.opening(c.note || "")} I am happy to answer any questions you have right away, or set up a showing for a time and day that works for us.`;
 }
 async function sendGmailNew(store, user, to, subject, bodyText) {
   const headers = [`To: ${to}`, `Subject: ${subject}`, "Content-Type: text/plain; charset=UTF-8"];
@@ -2280,7 +2301,7 @@ const server = http.createServer(async (req, res) => {
       const notes = [];
       const newLeadsList = contactsOf(user).filter((c) => c.is_new && c.stage !== "purchased");
       for (const c of newLeadsList) {
-        notes.push({ href: "/app/leads", title: `New lead: ${esc(c.name)}`, sub: `${esc(c.source || "New lead")}${c.note ? ` · ${esc(c.note)}` : ""}` });
+        notes.push({ href: "/app/leads", title: `New lead: ${esc(c.name)}`, sub: `${esc(c.source ? sourceInfo(c.source).label : "New lead")}${c.note ? ` · ${esc(c.note)}` : ""}` });
       }
       for (const p of user.pending_emails || []) {
         notes.push({ href: `/app/notifications#pe-${esc(p.id)}`, title: p.kind === "welcome" ? `Send the welcome email to ${esc(p.name)}?` : `Ask ${esc(p.name)} for a review?`, sub: esc(p.why || (p.kind === "welcome" ? "They signed a representation contract." : "They closed.")), kind: "pending_email", pid: p.id });
@@ -2459,7 +2480,7 @@ const server = http.createServer(async (req, res) => {
         const contactCard = (c) => `<div class="card ccard" data-q="${esc((c.name + " " + c.phone + " " + c.email + " " + c.source + " " + c.note).toLowerCase())}">
           <strong>${esc(c.name)}</strong> <span class="muted">${stageLabel(c.stage)}</span>${c.is_new ? ` <span class="badge">New</span>` : ""}
           ${c.stage_why ? `<br><span class="muted">${esc(c.stage_why)}</span>` : ""}
-          ${c.source ? `<br><span class="muted">From ${esc(c.source)}</span>` : ""}
+          ${c.source ? `<br><span class="muted">From ${esc(sourceInfo(c.source).label)}</span>` : ""}
           ${c.note ? `<br>${esc(c.note)}` : ""}
           ${c.phone || c.email ? `<br>${c.phone ? `<a href="tel:${esc(c.phone)}">${esc(c.phone)}</a>` : ""}${c.phone && c.email ? " · " : ""}${c.email ? `<a href="mailto:${esc(c.email)}">${esc(c.email)}</a>` : ""}` : ""}
           ${c.stage === "purchased" && c.purchased_at ? `<br><span class="muted">Purchased ${esc(new Date(c.purchased_at).toLocaleDateString("en-US", { timeZone: DEFAULT_TZ }))}</span>` : ""}
@@ -2472,7 +2493,7 @@ const server = http.createServer(async (req, res) => {
           ${c.email ? `<details><summary>Email</summary><form method="post" action="/api/contacts/email" data-done="Email sent"><input type="hidden" name="id" value="${c.id}"><input type="text" name="subject" placeholder="Subject"><textarea name="body" rows="5" id="email-${c.id}" placeholder="Write your email"></textarea><button class="btn" type="button" data-mic="email-${c.id}">🎤 Speak</button> <button class="btn primary" type="submit">Send email</button></form></details>` : ""}
           ${c.is_new && c.email ? `<details><summary>Send the intro email</summary><form method="post" action="/api/contacts/intro" data-done="Intro email sent"><input type="hidden" name="id" value="${c.id}"><textarea name="body" rows="6">${esc(defaultIntro(user, c))}</textarea><button class="btn primary" type="submit">Send intro email</button></form></details>` : ""}
           ${c.is_new && !c.email ? `<p class="muted">No email on file, so no intro email. Call or text them, then tap Mark contacted.</p>` : ""}
-          <details><summary>Edit</summary><form method="post" action="/api/contacts/edit" data-done="Lead saved"><input type="hidden" name="id" value="${c.id}"><input type="text" name="name" value="${esc(c.name)}"><input type="tel" name="phone" value="${esc(c.phone)}" placeholder="Phone"><input type="email" name="email" value="${esc(c.email)}" placeholder="Email"><input type="text" name="source" value="${esc(c.source)}" placeholder="Where they came from"><input type="text" name="note" value="${esc(c.note)}" placeholder="What they asked about"><button class="btn primary" type="submit">Save changes</button></form></details>
+          <details><summary>Edit</summary><form method="post" action="/api/contacts/edit" data-done="Lead saved"><input type="hidden" name="id" value="${c.id}"><input type="text" name="name" value="${esc(c.name)}"><input type="tel" name="phone" value="${esc(c.phone)}" placeholder="Phone"><input type="email" name="email" value="${esc(c.email)}" placeholder="Email"><select name="source">${sourceOptions(c.source)}</select><input type="text" name="note" value="${esc(c.note)}" placeholder="What they asked about"><button class="btn primary" type="submit">Save changes</button></form></details>
           <div class="acts">
             <form class="ifl" method="post" action="/api/contacts/stage" data-done="Stage saved"><input type="hidden" name="id" value="${c.id}"><select name="stage">${stageOptions(c)}</select> <button class="btn" type="submit">Set stage</button></form>
             <form class="ifl" method="post" action="/api/contacts/delete" data-confirm2="1" data-done="Lead deleted"><input type="hidden" name="id" value="${c.id}"><button class="btn" type="submit">Delete</button></form>
@@ -2492,7 +2513,7 @@ const server = http.createServer(async (req, res) => {
           <input type="text" name="name" placeholder="Name" required>
           <input type="tel" name="phone" placeholder="Phone (optional)">
           <input type="email" name="email" placeholder="Email (optional)">
-          <input type="text" name="source" placeholder="Where they came from, e.g. Zillow (optional)">
+          <select name="source"><option value="">Where they came from</option>${sourceOptions("")}</select>
           <input type="text" name="note" placeholder="What they asked about, e.g. 123 Main St (optional)">
           <button class="btn primary" type="submit">Add lead</button>
         </form></details>
