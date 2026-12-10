@@ -2145,8 +2145,6 @@ const server = http.createServer(async (req, res) => {
           <input type="number" id="cc-refpct" value="0" min="0" step="any"></div>
           <span class="muted">Your split %</span>
           <input type="number" id="cc-split" value="26.5" min="0" step="any">
-          <span class="muted">Tax set-aside %</span>
-          <input type="number" id="cc-tax" value="30" min="0" step="any">
         </div>
         <div class="card" id="cc-out"></div>
         <script>
@@ -2161,24 +2159,20 @@ const server = http.createServer(async (req, res) => {
             $("cc-refwrap").style.display = mode === "custom" ? "block" : "none";
             var refPct = mode === "flex" ? flexPct(price) : mode === "custom" ? (parseFloat($("cc-refpct").value) || 0) : 0;
             var split = parseFloat($("cc-split").value) || 0;
-            var tax = parseFloat($("cc-tax").value) || 0;
             var gross = price * rate / 100;
             var refFee = gross * refPct / 100;
             var net = gross - refFee;
             var share = net * split / 100;
-            var taxAmt = share * tax / 100;
-            var keep = share - taxAmt;
+            var taxAmt = share * 30 / 100;
             var rows = [
               ["Gross commission", gross],
               ["Referral fee" + (refPct ? " (" + refPct + "%)" : ""), refFee],
               ["Commission after referral", net],
-              ["Your share (" + split + "%)", share],
-              ["Set aside for taxes (" + tax + "%)", taxAmt],
-              ["You keep", keep]
+              ["Your share (" + split + "%)", share]
             ];
-            $("cc-out").innerHTML = rows.map(function (r, i) { return "<div style=\"display:flex;justify-content:space-between;padding:6px 0;" + (i === rows.length - 1 ? "font-weight:700;font-size:1.1rem;border-top:1px solid #eadfce;margin-top:6px;padding-top:10px" : "") + "\"><span>" + r[0] + "</span><span>" + money(r[1]) + "</span></div>"; }).join("");
+            $("cc-out").innerHTML = rows.map(function (r, i) { return "<div style=\"display:flex;justify-content:space-between;padding:6px 0;" + (i === rows.length - 1 ? "font-weight:700;font-size:1.1rem;border-top:1px solid #eadfce;margin-top:6px;padding-top:10px" : "") + "\"><span>" + r[0] + "</span><span>" + money(r[1]) + "</span></div>"; }).join("") + "<p class=\"muted\" style=\"margin-top:10px;font-size:0.9rem\">Recommended: put 30% of your share aside for taxes, about " + money(taxAmt) + " on this deal.</p>";
           }
-          ["cc-price", "cc-rate", "cc-refpct", "cc-split", "cc-tax", "cc-refmode"].forEach(function (id) { var el = $(id); el.addEventListener("input", calc); el.addEventListener("change", calc); });
+          ["cc-price", "cc-rate", "cc-refpct", "cc-split", "cc-refmode"].forEach(function (id) { var el = $(id); el.addEventListener("input", calc); el.addEventListener("change", calc); });
           calc();
         })();
         </script>
