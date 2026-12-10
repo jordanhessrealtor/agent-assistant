@@ -1833,6 +1833,12 @@ const server = http.createServer(async (req, res) => {
       saveStore(store);
       return redirect(res, "/app/settings");
     }
+    if (url.pathname === "/api/settings/signature" && req.method === "POST") {
+      const body = await readBody(req);
+      user.signature = { enabled: !!body.get("sig_enabled"), name: (body.get("sig_name") || "").trim(), phone: (body.get("sig_phone") || "").trim(), brokerage: (body.get("sig_brokerage") || "").trim() };
+      saveStore(store);
+      return redirect(res, "/app/settings");
+    }
     if (url.pathname === "/api/settings/intro-ai" && req.method === "POST") {
       const body = await readBody(req);
       const text = (body.get("text") || "").trim();
@@ -1849,7 +1855,6 @@ const server = http.createServer(async (req, res) => {
       user.prefs.push_candidates = !!body.get("push_candidates");
       user.prefs.ai_model = body.get("ai_model") === "smart" ? "smart" : "fast";
       user.prefs.intro_template = (body.get("intro_template") || "").trim();
-      user.signature = { enabled: !!body.get("sig_enabled"), name: (body.get("sig_name") || "").trim(), phone: (body.get("sig_phone") || "").trim(), brokerage: (body.get("sig_brokerage") || "").trim() };
       saveStore(store);
       return redirect(res, "/app/settings");
     }
@@ -2756,14 +2761,6 @@ const server = http.createServer(async (req, res) => {
           <label><input type="radio" name="ai_model" value="smart"${prefs.ai_model === "smart" ? " checked" : ""}> Smarter drafts, still under a cent each</label>
           <br><span class="muted">Uses your own AI key from Connections.</span>
           </div>
-          <h2>Email signature</h2>
-          <div class="card">
-          <label><input type="checkbox" name="sig_enabled"${(user.signature || {}).enabled ? " checked" : ""}> Add my signature to emails the app sends</label>
-          <label class="flabel">Your name</label><input type="text" name="sig_name" value="${esc((user.signature || {}).name || "")}" placeholder="Your name">
-          <label class="flabel">Phone</label><input type="tel" name="sig_phone" value="${esc((user.signature || {}).phone || "")}" placeholder="(218) 555-0100">
-          <label class="flabel">Brokerage</label><input type="text" name="sig_brokerage" value="${esc((user.signature || {}).brokerage || "")}" placeholder="Your brokerage">
-          <span class="muted">When it is on, your name, phone, and brokerage ride at the bottom of every email the app sends for you, intro emails, lead emails, replies, and the welcome and review emails.</span>
-          </div>
           <h2>New lead intro email</h2>
           <div class="card">
           <span class="muted">This is the draft the app starts from when you send an intro from the Leads page. Change any of it. {first} is their first name, {name} their full name, {agent} your name, {source} where they came from, {property} what they asked about, and {opening} is a sentence the app writes to fit where they came from.</span>
@@ -2771,6 +2768,17 @@ const server = http.createServer(async (req, res) => {
           <button class="btn" type="button" id="ai-intro-btn">Improve with AI</button> <span class="muted" id="ai-intro-status"></span>
           </div>
           <button class="btn primary" type="submit">Save settings</button>
+        </form>
+        <h2>Email signature</h2>
+        <form method="post" action="/api/settings/signature" data-done="Signature saved">
+        <div class="card">
+        <label><input type="checkbox" name="sig_enabled"${(user.signature || {}).enabled ? " checked" : ""}> Add my signature to emails the app sends</label>
+        <label class="flabel">Your name</label><input type="text" name="sig_name" value="${esc((user.signature || {}).name || "")}" placeholder="Your name">
+        <label class="flabel">Phone</label><input type="tel" name="sig_phone" value="${esc((user.signature || {}).phone || "")}" placeholder="(218) 555-0100">
+        <label class="flabel">Brokerage</label><input type="text" name="sig_brokerage" value="${esc((user.signature || {}).brokerage || "")}" placeholder="Your brokerage">
+        <span class="muted">When it is on, your name, phone, and brokerage ride at the bottom of every email sent from inside this app, intro emails, lead emails, replies, and the welcome and review emails. It only applies to emails sent from the app itself. Emails you send from your regular email app are never touched.</span>
+        <br><button class="btn" type="submit" style="margin-top:10px">Save signature</button>
+        </div>
         </form>
         <h2>Review links</h2>
         <div class="card">
