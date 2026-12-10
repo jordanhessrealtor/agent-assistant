@@ -192,7 +192,7 @@ function page(title, body) {
   .banner.allclear { border-left-color: #188038; }
   .note .ntitle { font-weight: 600; }
   .tile.wide { grid-column: span 2; text-align: center; }
-  .mailbody { white-space: pre-wrap; word-break: break-word; margin-top: 10px; font-size: 0.95rem; }
+  .mailbody { white-space: pre-wrap; overflow-wrap: anywhere; word-break: break-word; min-width: 0; margin-top: 10px; font-size: 0.95rem; }
   details { margin-top: 8px; } details summary { cursor: pointer; }
   .logo-hero { width: 110px; height: 110px; border-radius: 26px; }
   .brandrow { display: flex; align-items: center; gap: 8px; text-decoration: none; color: inherit; font-family: "Sora", system-ui, sans-serif; font-weight: 700; }
@@ -1311,6 +1311,14 @@ function acctLink(url, user) {
   if (!/google\.com/.test(url)) return url;
   if (/[?&]authuser=/.test(url)) return url;
   return url + (url.includes("?") ? "&" : "?") + "authuser=" + encodeURIComponent(email);
+}
+function renderMailBody(text) {
+  const e = esc(String(text || ""));
+  return e.replace(/https?:\/\/[^\s<]+/g, (u) => {
+    const clean = u.replace(/&amp;/g, "&");
+    const label = clean.length > 52 ? clean.slice(0, 52) + "…" : clean;
+    return `<a href="${u}" target="_blank" rel="noopener">${esc(label)}</a>`;
+  });
 }
 function contactFirst(name) { const w = String(name || "").trim().split(/\s+/).filter((x) => !/^\(?test\)?$/i.test(x)); return w[0] || "there"; }
 function welcomeEmail(user, contact) {
@@ -2850,8 +2858,8 @@ const server = http.createServer(async (req, res) => {
           const bodyHtml = !full
             ? `<div class="mailbody">(could not load the email body)</div>`
             : sumText
-              ? `<div class="mailbody"><strong>Summary:</strong> ${esc(sumText)}</div><details><summary>Read the full email</summary><div class="mailbody">${esc(full.body)}</div></details>`
-              : `<div class="mailbody">${esc(full.body)}</div>`;
+              ? `<div class="mailbody"><strong>Summary:</strong> ${esc(sumText)}</div><details><summary>Read the full email</summary><div class="mailbody">${renderMailBody(full.body)}</div></details>`
+              : `<div class="mailbody">${renderMailBody(full.body)}</div>`;
           const s = (user.suggestions || {})[cur.id];
           const suggestUi = user.ai_key
             ? `<form class="inline" method="post" action="/api/ai/suggest"><input type="hidden" name="mid" value="${esc(cur.id)}"><input type="hidden" name="back" value="flow"><button class="btn" type="submit">Suggest a reply</button></form>`
