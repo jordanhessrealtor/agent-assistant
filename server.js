@@ -1630,8 +1630,10 @@ const server = http.createServer(async (req, res) => {
       let due = null;
       const dm = dueRaw.match(/^(\d{4}-\d{2}-\d{2})T(\d{2}:\d{2})/);
       if (dm) { try { due = wallToInstant(DEFAULT_TZ, dm[1], dm[2]); } catch { due = null; } }
-      if (text) {
-        user.followups.push({ id: crypto.randomUUID(), text, note, contact_id: (body.get("contact_id") || "").trim() || null, due, done: false, created_at: new Date().toISOString() });
+      const contactId = (body.get("contact_id") || "").trim();
+      const contactOk = contactId && contactsOf(user).some((c) => c.id === contactId);
+      if (text && contactOk) {
+        user.followups.push({ id: crypto.randomUUID(), text, note, contact_id: contactId, due, done: false, created_at: new Date().toISOString() });
         saveStore(store);
       }
       return redirect(res, "/app/leads");
@@ -2091,11 +2093,12 @@ const server = http.createServer(async (req, res) => {
         </div>
         <h3>Add a follow-up</h3>
         <form method="post" action="/api/followups">
-          <input type="text" name="text" id="fu-text" placeholder="Follow up with, e.g. Call the TC about Friday's closing" required>
+          <span class="muted">Pick a lead</span>
+          <select name="contact_id" required><option value="">Choose a lead</option>${allContacts.filter((c) => c.stage !== "purchased").map((c) => `<option value="${c.id}">${esc(c.name)}</option>`).join("")}</select>
+          <input type="text" name="text" id="fu-text" placeholder="What to do, e.g. Call about the listing" required>
           <button class="btn" type="button" data-mic="fu-text">🎤 Speak</button>
           <span class="muted">When (optional)</span>
           <input type="datetime-local" name="due">
-          <select name="contact_id"><option value="">For a person (optional)</option>${allContacts.filter((c) => c.stage !== "purchased").map((c) => `<option value="${c.id}">${esc(c.name)}</option>`).join("")}</select>
           <input type="text" name="note" placeholder="Brief note (optional)">
           <button class="btn primary" type="submit">Add follow-up</button>
         </form>
