@@ -1888,7 +1888,7 @@ const server = http.createServer(async (req, res) => {
         <p class="row"><a class="back" href="/app">&larr; Home</a><a class="brandrow" href="/app"><img src="/logo.webp" alt="">Agent Assistant</a></p>
         <h1>${title}</h1>`;
       const quotaHit = /quota|rate_limit|rate limit|429/i.test(dataError);
-      const errCard = dataError ? `<div class="card"><strong>${quotaHit ? "Google needs a breather." : "Could not load your data."}</strong><br><span class="muted">${quotaHit ? "Google is asking the app to slow down for a minute. Your mail is fine, wait a moment and refresh. No need to sign in again." : esc(dataError.slice(0, 300))}</span></div>` : "";
+      const errCard = dataError ? `<div class="card"><strong>${quotaHit ? "Google needs a breather." : "Could not load your data."}</strong><br><span class="muted">${quotaHit ? "Google is asking the app to slow down for a minute. Your mail is fine, wait a moment and refresh. No need to sign in again." : "Your mail and calendar could not be reached just now. Give it a moment and refresh. If it keeps happening, open Connections and check that your accounts are still connected."}</span></div>` : "";
 
       if (url.pathname === "/app") {
         const badge = (n) => (n > 0 ? `<span class="badge">${n}</span>` : "");
@@ -2226,7 +2226,7 @@ const server = http.createServer(async (req, res) => {
           <button class="btn primary" type="submit">Search</button>
         </form>
         <h2>${q ? `Results for "${esc(q)}"` : "Recent files"}</h2>
-        ${driveError ? `<div class="card"><strong>Could not load your files.</strong><br><span class="muted">${esc(driveError)}</span><br><span class="muted">If access was just added, sign out and back in so it is granted.</span></div>` : files.length ? files.map((f) => `<div class="card"><strong>${esc(f.name)}</strong><br><span class="muted">${esc(kindOf(f.mimeType))} · ${esc(fmtDay(f.modifiedTime))}</span><br><a href="${esc(f.webViewLink || "#")}" target="_blank" rel="noopener">Open file</a></div>`).join("") : `<p class="muted">No files found.</p>`}
+        ${driveError ? `<div class="card"><strong>Could not load your files.</strong><br><span class="muted">Your files could not be reached just now. Give it a moment and refresh.</span><br><span class="muted">If access was just added, sign out and back in so it is granted.</span></div>` : files.length ? files.map((f) => `<div class="card"><strong>${esc(f.name)}</strong><br><span class="muted">${esc(kindOf(f.mimeType))} · ${esc(fmtDay(f.modifiedTime))}</span><br><a href="${esc(f.webViewLink || "#")}" target="_blank" rel="noopener">Open file</a></div>`).join("") : `<p class="muted">No files found.</p>`}
       `));
       }
 
@@ -2240,7 +2240,7 @@ const server = http.createServer(async (req, res) => {
         const handledHere = unread.filter((m) => doneIds.includes(m.id)).length;
         let inner = "";
         if (flowError) {
-          inner = `<div class="card"><strong>Could not load your unread email.</strong><br><span class="muted">${esc(flowError)}</span></div>`;
+          inner = `<div class="card"><strong>Could not load your unread email.</strong><br><span class="muted">Give it a moment and refresh. If it keeps happening, check the Connections page.</span></div>`;
         } else if (!unread.length) {
           inner = `<div class="card"><strong>Inbox clear.</strong><br><span class="muted">No unread emails. Nice work.</span></div>`;
         } else if (!queue.length) {
@@ -2306,7 +2306,7 @@ const server = http.createServer(async (req, res) => {
 
     return sendHtml(res, 404, page("Not found", "<p>That page does not exist.</p>"));
   } catch (e) {
-    return sendHtml(res, 500, page("Something went wrong", `<p class="muted">${esc(String(e.message || e))}</p>`));
+    return sendHtml(res, 500, page("Something went wrong", `<p class="muted">Something went wrong on our end. Try again in a moment.</p>`));
   }
 });
 
