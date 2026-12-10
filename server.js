@@ -1266,11 +1266,8 @@ async function ensureLeadFolder(store, user, contact) {
   if (!prov) return false;
   try {
     if (!user.leads_folder_id) {
-      const parentName = "Agent Assistant Leads";
-      const found = prov === "microsoft" ? await msFindFolder(store, user, parentName) : await googleFindFolder(store, user, parentName);
-      const parent = found || (prov === "microsoft" ? await msCreateFolder(store, user, parentName, null) : await googleCreateFolder(store, user, parentName, null));
-      user.leads_folder_id = parent.id;
-      user.leads_folder_url = parent.url;
+      const parent = await ensureAppSubfolder(store, user, "leads");
+      if (!parent) return false;
     }
     const made = prov === "microsoft" ? await msCreateFolder(store, user, contact.name, user.leads_folder_id) : await googleCreateFolder(store, user, contact.name, user.leads_folder_id);
     contact.folder_id = made.id;
@@ -1333,16 +1330,113 @@ async function addCalendarEvent(store, user, { title, date, time, endTime, locat
   return r.json();
 }
 
-async function ensureReceiptsFolder(store, user) {
-  if (user.receipts_folder_id) return { id: user.receipts_folder_id, url: user.receipts_folder_url || "" };
+
+async function googleFindChildFolder(store, user, name, parentId) {
+  const q = `name='${name.replace(/'/g, "\\'")}' and mimeType='application/vnd.google-apps.folder' and '${parentId}' in parents and trashed=false`;
+  const data = await googleGet(store, user, "https://www.googleapis.com/drive/v3/files?q=" + encodeURIComponent(q) + "&fields=files(id,webViewLink)&pageSize=1");
+  const f = (data.files || [])[0];
+  return f ? { id: f.id, url: f.webViewLink || "" } : null;
+}
+async function msFindChildFolder(store, user, name, parentId) {
+  const data = await graphReq(store, user, "GET", `https://graph.microsoft.com/v1.0/me/drive/items/${encodeURIComponent(parentId)}/children?$top=100&$select=id,name,webUrl,folder`).catch(() => ({ value: [] }));
+  const f = (data.value || []).find((x) => x.folder && x.name === name);
+  return f ? { id: f.id, url: f.webUrl || "" } : null;
+}
+async function googleMoveFolder(store, user, id, newParentId, newName) {
+  const token = await accessToken(store, user);
+  const meta = await (await fetch(`https://www.googleapis.com/drive/v3/files/${encodeURIComponent(id)}?fields=parents`, { headers: { Authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(10000) })).json();
+  const old = (meta.parents || []).join(",");
+  const r = await fetch(`https://www.googleapis.com/drive/v3/files/${encodeURIComponent(id)}?addParents=${encodeURIComponent(newParentId)}&removeParents=${encodeURIComponent(old)}&fields=id,webViewLink`, { method: "PATCH", headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" }, body: JSON.stringify({ name: newName }), signal: AbortSignal.timeout(10000) });
+  if (!r.ok) throw new Error("drive move " + r.status);
+  const j = await r.json();
+  return { id: j.id, url: j.webViewLink || "" };
+}
+async function msMoveFolder(store, user, id, newParentId, newName) {
+  const f = await graphReq(store, user, "PATCH", `https://graph.microsoft.com/v1.0/me/drive/items/${encodeURIComponent(id)}`, { name: newName, parentReference: { id: newParentId } });
+  return { id: f.id, url: f.webUrl || "" };
+}
+async function ensureAppFolder(store, user) {
+  if (user.app_folder_id) return { id: user.app_folder_id, url: user.app_folder_url || "" };
   const prov = providerFor(user, "files");
   if (prov !== "google" && prov !== "microsoft") return null;
   try {
-    let found = prov === "google" ? await googleFindFolder(store, user, "Agent Assistant Receipts") : await msFindFolder(store, user, "Agent Assistant Receipts");
-    if (!found) found = prov === "google" ? await googleCreateFolder(store, user, "Agent Assistant Receipts") : await msCreateFolder(store, user, "Agent Assistant Receipts");
-    if (found) { user.receipts_folder_id = found.id; user.receipts_folder_url = found.url; saveStore(store); return found; }
-  } catch (e) { /* folder is best-effort */ }
+    let found = prov === "google" ? await googleFindFolder(store, user, "Agent Assistant") : await msFindFolder(store, user, "Agent Assistant");
+    if (!found) found = prov === "google" ? await googleCreateFolder(store, user, "Agent Assistant") : await msCreateFolder(store, user, "Agent Assistant");
+    if (found) { user.app_folder_id = found.id; user.app_folder_url = found.url; saveStore(store); return found; }
+  } catch (e) { /* best-effort */ }
   return null;
+}
+async function ensureAppSubfolder(store, user, kind) {
+  const idKey = kind + "_folder_id", urlKey = kind + "_folder_url";
+  if (user[idKey]) return { id: user[idKey], url: user[urlKey] || "" };
+  const prov = providerFor(user, "files");
+  if (prov !== "google" && prov !== "microsoft") return null;
+  const subName = kind === "leads" ? "Leads" : "Receipts";
+  const legacyName = kind === "leads" ? "Agent Assistant Leads" : "Agent Assistant Receipts";
+  try {
+    const root = await ensureAppFolder(store, user);
+    if (!root) return null;
+    let sub = prov === "google" ? await googleFindChildFolder(store, user, subName, root.id) : await msFindChildFolder(store, user, subName, root.id);
+    if (!sub) {
+      const legacy = prov === "google" ? await googleFindFolder(store, user, legacyName) : await msFindFolder(store, user, legacyName);
+      if (legacy && legacy.id !== root.id) { try { sub = prov === "google" ? await googleMoveFolder(store, user, legacy.id, root.id, subName) : await msMoveFolder(store, user, legacy.id, root.id, subName); } catch (e) { sub = null; } }
+    }
+    if (!sub) sub = prov === "google" ? await googleCreateFolder(store, user, subName, root.id) : await msCreateFolder(store, user, subName, root.id);
+    if (sub) { user[idKey] = sub.id; user[urlKey] = sub.url; saveStore(store); return sub; }
+  } catch (e) { /* best-effort */ }
+  return null;
+}
+async function restructureFolders(store, user) {
+  if (!user || user.folders_v2) return;
+  const prov = providerFor(user, "files");
+  if (prov !== "google" && prov !== "microsoft") return;
+  const root = await ensureAppFolder(store, user);
+  if (!root) return;
+  for (const kind of ["leads", "receipts"]) {
+    const subName = kind === "leads" ? "Leads" : "Receipts";
+    const legacyName = kind === "leads" ? "Agent Assistant Leads" : "Agent Assistant Receipts";
+    const idKey = kind + "_folder_id", urlKey = kind + "_folder_url";
+    try {
+      let sub = prov === "google" ? await googleFindChildFolder(store, user, subName, root.id) : await msFindChildFolder(store, user, subName, root.id);
+      if (!sub && user[idKey] && user[idKey] !== root.id) { try { sub = prov === "google" ? await googleMoveFolder(store, user, user[idKey], root.id, subName) : await msMoveFolder(store, user, user[idKey], root.id, subName); } catch (e) { sub = null; } }
+      if (!sub) {
+        const legacy = prov === "google" ? await googleFindFolder(store, user, legacyName) : await msFindFolder(store, user, legacyName);
+        if (legacy && legacy.id !== root.id) { try { sub = prov === "google" ? await googleMoveFolder(store, user, legacy.id, root.id, subName) : await msMoveFolder(store, user, legacy.id, root.id, subName); } catch (e) { sub = null; } }
+      }
+      if (!sub) sub = prov === "google" ? await googleCreateFolder(store, user, subName, root.id) : await msCreateFolder(store, user, subName, root.id);
+      if (sub) { user[idKey] = sub.id; user[urlKey] = sub.url; }
+    } catch (e) { /* best-effort per folder */ }
+  }
+  user.folders_v2 = true;
+  saveStore(store);
+}
+async function googleFolderChildren(store, user, parentId) {
+  const q = `'${parentId}' in parents and trashed=false`;
+  const data = await googleGet(store, user, "https://www.googleapis.com/drive/v3/files?q=" + encodeURIComponent(q) + "&fields=files(id,name,mimeType,modifiedTime,webViewLink)&orderBy=modifiedTime desc&pageSize=60");
+  return (data.files || []).map((f) => ({ id: f.id, name: f.name, mimeType: f.mimeType || "", modifiedTime: f.modifiedTime || "", webViewLink: f.webViewLink || "#" }));
+}
+async function msFolderChildren(store, user, parentId) {
+  const data = await graphReq(store, user, "GET", `https://graph.microsoft.com/v1.0/me/drive/items/${encodeURIComponent(parentId)}/children?$top=60&$select=id,name,webUrl,lastModifiedDateTime,file,folder`);
+  return (data.value || []).map((f) => ({ id: f.id, name: f.name, mimeType: f.folder ? "application/vnd.google-apps.folder" : (f.file && f.file.mimeType) || "", modifiedTime: f.lastModifiedDateTime || "", webViewLink: f.webUrl || "#" }));
+}
+function folderChildren(store, user, parentId) { return providerFor(user, "files") === "microsoft" ? msFolderChildren(store, user, parentId) : googleFolderChildren(store, user, parentId); }
+async function scopedFileSearch(store, user, q) {
+  const prov = providerFor(user, "files");
+  if (prov === "microsoft") {
+    if (!user.app_folder_id) return [];
+    const data = await graphReq(store, user, "GET", `https://graph.microsoft.com/v1.0/me/drive/items/${encodeURIComponent(user.app_folder_id)}/search(q='${encodeURIComponent(q.replace(/'/g, "''"))}')?$top=30&$select=id,name,webUrl,lastModifiedDateTime,file,folder`);
+    return (data.value || []).map((f) => ({ id: f.id, name: f.name, mimeType: f.folder ? "application/vnd.google-apps.folder" : (f.file && f.file.mimeType) || "", modifiedTime: f.lastModifiedDateTime || "", webViewLink: f.webUrl || "#" }));
+  }
+  const parents = [user.app_folder_id, user.leads_folder_id, user.receipts_folder_id].concat((user.contacts || []).map((c) => c.folder_id)).filter(Boolean);
+  if (!parents.length) return [];
+  const cond = parents.map((p) => `'${p}' in parents`).join(" or ");
+  const query = `name contains '${q.replace(/'/g, "\\'")}' and (${cond}) and trashed=false`;
+  const data = await googleGet(store, user, "https://www.googleapis.com/drive/v3/files?q=" + encodeURIComponent(query) + "&fields=files(id,name,mimeType,modifiedTime,webViewLink)&orderBy=modifiedTime desc&pageSize=40");
+  return (data.files || []).map((f) => ({ id: f.id, name: f.name, mimeType: f.mimeType || "", modifiedTime: f.modifiedTime || "", webViewLink: f.webViewLink || "#" }));
+}
+
+async function ensureReceiptsFolder(store, user) {
+  return ensureAppSubfolder(store, user, "receipts");
 }
 async function googleUploadFile(store, user, name, mimeType, buffer, parentId) {
   const token = await accessToken(store, user);
@@ -1441,6 +1535,7 @@ const server = http.createServer(async (req, res) => {
         if (tokens.refresh_token) target.refresh_token = tokens.refresh_token;
         target.expires_at = Date.now() + (tokens.expires_in - 60) * 1000;
         saveStore(store);
+        try { await restructureFolders(store, target); } catch (e) { /* best-effort */ }
         return redirect(res, "/app/connections", { "Set-Cookie": clearConnectCookie });
       }
       const existing = store.users[email] || {};
@@ -1472,6 +1567,7 @@ const server = http.createServer(async (req, res) => {
         linked_at: existing.linked_at || new Date().toISOString(),
       };
       saveStore(store);
+      try { await restructureFolders(store, store.users[email]); } catch (e) { /* best-effort */ }
       return redirect(res, "/app", { "Set-Cookie": makeSessionCookie(email) });
     }
 
@@ -1510,6 +1606,7 @@ const server = http.createServer(async (req, res) => {
           const target = store.users[session.email];
           target.ms = msData;
           saveStore(store);
+          try { await restructureFolders(store, target); } catch (e) { /* best-effort */ }
           return redirect(res, "/app/connections");
         }
       }
@@ -1518,6 +1615,7 @@ const server = http.createServer(async (req, res) => {
         existing.ms = msData;
         if (!existing.name && msData.name) existing.name = msData.name;
         saveStore(store);
+        try { await restructureFolders(store, existing); } catch (e) { /* best-effort */ }
         return redirect(res, "/app", { "Set-Cookie": makeSessionCookie(email) });
       }
       store.users[email] = {
@@ -1708,6 +1806,42 @@ const server = http.createServer(async (req, res) => {
       if (c) { await ensureLeadFolder(store, user, c); saveStore(store); }
       if (body.get("ajax") === "1") { res.writeHead(200, { "Content-Type": "application/json" }); return res.end(JSON.stringify(c && c.folder_url ? { ok: true, url: c.folder_url } : { ok: false })); }
       return redirect(res, "/app/leads" + (c && c.stage === "purchased" ? "?view=past" : ""));
+    }
+    if (url.pathname === "/api/files/folder-create" && req.method === "POST") {
+      const body = await readBody(req);
+      const name = String(body.get("name") || "").trim().slice(0, 80);
+      const parentId = String(body.get("parent") || "");
+      const prov = providerFor(user, "files");
+      if (name && (prov === "google" || prov === "microsoft")) {
+        try {
+          await restructureFolders(store, user);
+          const allowed = new Set([user.app_folder_id, user.leads_folder_id, user.receipts_folder_id].filter(Boolean));
+          for (const c of user.contacts || []) if (c.folder_id) allowed.add(c.folder_id);
+          for (const pid of [...allowed]) { try { const kids = await folderChildren(store, user, pid); for (const k of kids) if (k.mimeType === "application/vnd.google-apps.folder") allowed.add(k.id); } catch (e) {} }
+          if (allowed.has(parentId)) { if (prov === "google") await googleCreateFolder(store, user, name, parentId); else await msCreateFolder(store, user, name, parentId); }
+        } catch (e) { /* best-effort */ }
+      }
+      return redirect(res, "/app/files");
+    }
+    if (url.pathname === "/api/files/folder-delete" && req.method === "POST") {
+      const body = await readBody(req);
+      const id = String(body.get("id") || "");
+      const prov = providerFor(user, "files");
+      const system = new Set([user.app_folder_id, user.leads_folder_id, user.receipts_folder_id].filter(Boolean));
+      for (const c of user.contacts || []) if (c.folder_id) system.add(c.folder_id);
+      if (id && !system.has(id) && (prov === "google" || prov === "microsoft")) {
+        try {
+          const parents = [user.app_folder_id, user.leads_folder_id, user.receipts_folder_id].filter(Boolean);
+          for (const c of user.contacts || []) if (c.folder_id) parents.push(c.folder_id);
+          let inside = false;
+          for (const pid of parents) { const kids = await folderChildren(store, user, pid); if (kids.some((k) => k.id === id && k.mimeType === "application/vnd.google-apps.folder")) { inside = true; break; } }
+          if (inside) {
+            if (prov === "google") { const token = await accessToken(store, user); await fetch(`https://www.googleapis.com/drive/v3/files/${encodeURIComponent(id)}`, { method: "PATCH", headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" }, body: JSON.stringify({ trashed: true }), signal: AbortSignal.timeout(10000) }); }
+            else await graphReq(store, user, "DELETE", `https://graph.microsoft.com/v1.0/me/drive/items/${encodeURIComponent(id)}`);
+          }
+        } catch (e) { /* best-effort */ }
+      }
+      return redirect(res, "/app/files");
     }
     if (url.pathname === "/api/contacts/upload" && req.method === "POST") {
       const chunks = [];
@@ -2099,7 +2233,7 @@ const server = http.createServer(async (req, res) => {
           <a class="tile" href="/app/calendar">${badge(eventsLeft.length)}<div class="tic">📅</div><div class="tname">Calendar</div><div class="tsub">${events.length === 0 ? "No events today" : eventsLeft.length ? `${eventsLeft.length} event${eventsLeft.length === 1 ? "" : "s"} left today` : "All done today"}</div></a>
           <a class="tile" href="/app/leads">${badge(newLeadsList.length + dueNow.length)}<div class="tic">🎯</div><div class="tname">Leads</div><div class="tsub">${newLeadsList.length ? `${newLeadsList.length} new lead${newLeadsList.length === 1 ? "" : "s"}` : dueNow.length ? `${dueNow.length} due now · ${open.length} open` : `${open.length} open`}</div></a>
           <a class="tile" href="/app/receipts"><div class="tic">🧾</div><div class="tname">Receipts</div><div class="tsub">Snap, save, track expenses</div></a>
-          <a class="tile" href="/app/files"><div class="tic">📁</div><div class="tname">Files</div><div class="tsub">Your ${providerFor(user, "files") === "microsoft" ? "OneDrive" : "Google Drive"}</div></a>
+          <a class="tile" href="/app/files"><div class="tic">📁</div><div class="tname">Files</div><div class="tsub">Your app folder in ${providerFor(user, "files") === "microsoft" ? "OneDrive" : "Google Drive"}</div></a>
           <a class="tile" href="/app/calculator"><div class="tic">🧮</div><div class="tname">Commission calculator</div><div class="tsub">Price, split, and tax in seconds</div></a>
           <a class="tile" href="/app/connections"><div class="tic">🔗</div><div class="tname">Connections</div><div class="tsub">${esc([googleConnected(user) ? "Google" : "", msConnected(user) ? "Microsoft" : ""].filter(Boolean).join(" and ") || "Nothing")} connected${user.ai_key ? " · AI too" : ""}</div></a>
           <a class="tile" href="https://agent.showingtime.com" target="_blank" rel="noopener"><div class="stlogo">Showing<span>Time</span></div><div class="tname">Schedule a showing</div><div class="tsub">Opens ShowingTime in a new tab</div></a>
@@ -2482,18 +2616,52 @@ const server = http.createServer(async (req, res) => {
 
       if (url.pathname === "/app/files") {
         const q = (url.searchParams.get("q") || "").trim();
-        let files = [], driveError = "";
-        try { files = await filesList(store, user, q); } catch (e) { driveError = String(e.message || e); }
+        const prov = providerFor(user, "files");
+        const driveName = prov === "microsoft" ? "OneDrive" : "Google Drive";
         const kindOf = (mt) => mt === "application/vnd.google-apps.folder" ? "Folder" : mt === "application/vnd.google-apps.document" ? "Google Doc" : mt === "application/vnd.google-apps.spreadsheet" ? "Google Sheet" : mt === "application/vnd.google-apps.presentation" ? "Google Slides" : mt === "application/pdf" ? "PDF" : (mt || "").startsWith("image/") ? "Image" : "File";
         const fmtDay = (iso) => (iso ? new Date(iso).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric", timeZone: DEFAULT_TZ }) : "");
+        const deletable = new Set();
+        const fileCard = (f) => `<div class="card"><strong>${esc(f.name)}</strong><br><span class="muted">${esc(kindOf(f.mimeType))} · ${esc(fmtDay(f.modifiedTime))}</span><br><a href="${esc(f.webViewLink || "#")}" target="_blank" rel="noopener">Open</a>${f.mimeType === "application/vnd.google-apps.folder" && deletable.has(f.id) ? ` · <form class="inline" method="post" action="/api/files/folder-delete" onsubmit="return confirm('Delete this folder? It goes to the trash in your drive.')"><input type="hidden" name="id" value="${esc(f.id)}"><button class="btn" type="submit">Delete folder</button></form>` : ""}</div>`;
+        let body = "";
+        if (prov !== "google" && prov !== "microsoft") {
+          body = `<div class="card"><strong>No files account connected.</strong><br><span class="muted">Connect Google or Microsoft in Connections and the app keeps everything in one folder there.</span><br><a class="btn" href="/app/connections">Go to Connections</a></div>`;
+        } else {
+          try { await restructureFolders(store, user); } catch (e) { /* best-effort */ }
+          if (!user.app_folder_id) {
+            body = `<div class="card"><strong>Could not load your files.</strong><br><span class="muted">Your files could not be reached just now. Give it a moment and refresh.</span></div>`;
+          } else if (q) {
+            let results = [], failed = false;
+            try { results = await scopedFileSearch(store, user, q); } catch (e) { failed = true; }
+            body = `<h2>Results for "${esc(q)}"</h2>` + (failed ? `<div class="card"><strong>Search did not go through.</strong><br><span class="muted">Give it a moment and try again.</span></div>` : results.length ? results.map(fileCard).join("") : `<p class="muted">Nothing in your Agent Assistant folder matches that.</p>`);
+          } else {
+            let rootKids = [], leadKids = [], receiptKids = [], failed = false;
+            try {
+              rootKids = await folderChildren(store, user, user.app_folder_id);
+              if (user.leads_folder_id) leadKids = await folderChildren(store, user, user.leads_folder_id);
+              if (user.receipts_folder_id) receiptKids = await folderChildren(store, user, user.receipts_folder_id);
+            } catch (e) { failed = true; }
+            const subIds = new Set([user.leads_folder_id, user.receipts_folder_id].filter(Boolean));
+            rootKids = rootKids.filter((f) => !subIds.has(f.id));
+            const systemIds = new Set([user.app_folder_id, user.leads_folder_id, user.receipts_folder_id].filter(Boolean));
+            for (const c of user.contacts || []) if (c.folder_id) systemIds.add(c.folder_id);
+            const parentOpts = [];
+            if (user.app_folder_id) parentOpts.push({ id: user.app_folder_id, label: "Main folder" });
+            if (user.leads_folder_id) parentOpts.push({ id: user.leads_folder_id, label: "Inside Leads" });
+            if (user.receipts_folder_id) parentOpts.push({ id: user.receipts_folder_id, label: "Inside Receipts" });
+            for (const [items, sec] of [[rootKids, "Main folder"], [leadKids, "Leads"], [receiptKids, "Receipts"]]) for (const f of items) if (f.mimeType === "application/vnd.google-apps.folder") { if (!systemIds.has(f.id)) deletable.add(f.id); parentOpts.push({ id: f.id, label: sec + " / " + f.name }); }
+            var createForm = `<form method="post" action="/api/files/folder-create"><div class="card"><strong>New folder</strong><br><input type="text" name="name" placeholder="Folder name" maxlength="80" required><select name="parent">${parentOpts.map((o) => `<option value="${esc(o.id)}">${esc(o.label)}</option>`).join("")}</select><button class="btn primary" type="submit">Create folder</button><br><span class="muted">Folders can only be created and deleted inside your Agent Assistant folder.</span></div></form>`;
+            const section = (title, items, empty) => `<h2>${title}</h2>` + (items.length ? items.map(fileCard).join("") : `<p class="muted">${empty}</p>`);
+            body = `<div class="card"><strong>Your Agent Assistant folder</strong><br><span class="muted">Everything the app saves lives in this one folder in your ${driveName}. Lead folders and receipts go inside it. You can open it in ${driveName} anytime, outside the app too.</span>${user.app_folder_url ? `<br><a class="btn" href="${esc(user.app_folder_url)}" target="_blank" rel="noopener">Open the folder</a>` : ""}</div>`
+              + (failed ? `<div class="card"><strong>Could not load your files.</strong><br><span class="muted">Give it a moment and refresh.</span></div>` : createForm + section("In the folder", rootKids, "Nothing saved at the top level yet.") + section("Leads", leadKids, "No lead folders yet. They appear here as leads are added.") + section("Receipts", receiptKids, "No receipt photos saved yet."));
+          }
+        }
         return sendApp(page("Files", `
         ${head("Files")}
         <form method="get" action="/app/files">
-          <input type="text" name="q" placeholder="Search your files by name" value="${esc(q)}">
+          <input type="text" name="q" placeholder="Search inside your Agent Assistant folder" value="${esc(q)}">
           <button class="btn primary" type="submit">Search</button>
         </form>
-        <h2>${q ? `Results for "${esc(q)}"` : "Recent files"}</h2>
-        ${driveError ? `<div class="card"><strong>Could not load your files.</strong><br><span class="muted">Your files could not be reached just now. Give it a moment and refresh.</span><br><span class="muted">If access was just added, sign out and back in so it is granted.</span></div>` : files.length ? files.map((f) => `<div class="card"><strong>${esc(f.name)}</strong><br><span class="muted">${esc(kindOf(f.mimeType))} · ${esc(fmtDay(f.modifiedTime))}</span><br><a href="${esc(f.webViewLink || "#")}" target="_blank" rel="noopener">Open file</a></div>`).join("") : `<p class="muted">No files found.</p>`}
+        ${body}
       `));
       }
 
