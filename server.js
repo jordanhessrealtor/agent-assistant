@@ -1275,6 +1275,31 @@ async function ensureLeadFolder(store, user, contact) {
     return true;
   } catch { return false; }
 }
+function contactFirst(name) { const w = String(name || "").trim().split(/\s+/).filter((x) => !/^\(?test\)?$/i.test(x)); return w[0] || "there"; }
+function welcomeEmail(user, contact) {
+  const first = contactFirst(contact.name);
+  const agent = user.name || "Your agent";
+  return { subject: "Welcome Aboard! We're Excited to Start Your Home-Buying Journey Together", body: `Hi ${first},\n\nWelcome aboard, and thank you for choosing ${agent} to help with your home search. This email kicks things off.\n\nWhat happens next:\n1. We talk through your must-haves, your budget, and your timeline.\n2. If you are not pre-approved yet, we get that lined up so your offers are strong.\n3. I send you homes that fit, and we tour the ones you like.\n\nReply to this email, or call or text, anytime. I am glad to be in your corner.\n\n${agent}` };
+}
+function reviewEmail(user, contact) {
+  const first = contactFirst(contact.name);
+  const agent = user.name || "Your agent";
+  const links = user.review_links || {};
+  const lines = [];
+  if (links.google) lines.push(`Google: ${links.google}`);
+  if (links.zillow) lines.push(`Zillow: ${links.zillow}`);
+  if (links.realtor) lines.push(`Realtor.com: ${links.realtor}`);
+  return { subject: `Congratulations on your new home, ${first}!`, body: `Hi ${first},\n\nCongratulations again on closing. It was a pleasure helping you get there.\n\nIf you have a minute, a review really helps. It helps my business, and it helps the next family find the right agent. You can leave one here:\n${lines.length ? lines.join("\n") : "(Your review links go here once you add them in Settings.)"}\n\nThank you for trusting me with your move.\n\n${agent}` };
+}
+function queuePendingEmail(user, contact, kind, why) {
+  const flag = kind === "welcome" ? "welcome_state" : "review_state";
+  if (!contact || contact[flag]) return false;
+  user.pending_emails = user.pending_emails || [];
+  if (user.pending_emails.some((p) => p.contact_id === contact.id && p.kind === kind)) { contact[flag] = "pending"; return false; }
+  user.pending_emails.push({ id: "pe" + Date.now().toString(36) + Math.random().toString(36).slice(2, 7), kind, contact_id: contact.id, name: contact.name, email: contact.email || "", why: why || "", created_at: new Date().toISOString() });
+  contact[flag] = "pending";
+  return true;
+}
 function parseContactsImport(text) {
   const out = [];
   const t = String(text || "");
@@ -1737,6 +1762,7 @@ const server = http.createServer(async (req, res) => {
       user.prefs.push_candidates = !!body.get("push_candidates");
       user.prefs.ai_model = body.get("ai_model") === "smart" ? "smart" : "fast";
       user.prefs.intro_template = (body.get("intro_template") || "").trim();
+      user.review_links = { google: (body.get("review_google") || "").trim(), zillow: (body.get("review_zillow") || "").trim(), realtor: (body.get("review_realtor") || "").trim() };
       saveStore(store);
       return redirect(res, "/app/settings");
     }
@@ -1910,15 +1936,49 @@ const server = http.createServer(async (req, res) => {
         c.stage_why = "You set this stage by hand.";
         c.is_new = false;
         if (stage === "purchased") c.purchased_at = new Date().toISOString();
+        if (stage === "represented") queuePendingEmail(user, c, "welcome", "You marked them Represented, which means a signed representation contract.");
+        if (stage === "purchased") queuePendingEmail(user, c, "review", "You marked them Past client, which means they closed.");
         saveStore(store);
       }
       return redirect(res, "/app/leads" + (stage === "purchased" ? "?view=past" : ""));
+    }
+    if (url.pathname === "/api/pending-email/send" && req.method === "POST") {
+      const body = await readBody(req);
+      const id = body.get("id");
+      const p = (user.pending_emails || []).find((x) => x.id === id);
+      if (p) {
+        const c = contactsOf(user).find((x) => x.id === p.contact_id);
+        const to = (c && c.email) || p.email;
+        if (c && to) {
+          const draft = p.kind === "welcome" ? welcomeEmail(user, c) : reviewEmail(user, c);
+          try {
+            await mailSendNew(store, user, to, draft.subject, draft.body);
+            c[p.kind === "welcome" ? "welcome_state" : "review_state"] = "sent";
+            user.pending_emails = user.pending_emails.filter((x) => x.id !== id);
+          } catch (e) { /* send failed; keep it pending so it keeps asking */ }
+        }
+      }
+      saveStore(store);
+      return redirect(res, "/app/notifications");
+    }
+    if (url.pathname === "/api/pending-email/skip" && req.method === "POST") {
+      const body = await readBody(req);
+      const id = body.get("id");
+      const p = (user.pending_emails || []).find((x) => x.id === id);
+      if (p) {
+        const c = contactsOf(user).find((x) => x.id === p.contact_id);
+        if (c) c[p.kind === "welcome" ? "welcome_state" : "review_state"] = "skipped";
+        user.pending_emails = user.pending_emails.filter((x) => x.id !== id);
+      }
+      saveStore(store);
+      return redirect(res, "/app/notifications");
     }
     if (url.pathname === "/api/contacts/delete" && req.method === "POST") {
       const body = await readBody(req);
       const id = body.get("id");
       user.contacts = contactsOf(user).filter((x) => x.id !== id);
       user.followups = user.followups.filter((f) => f.contact_id !== id);
+      user.pending_emails = (user.pending_emails || []).filter((p) => p.contact_id !== id);
       saveStore(store);
       return redirect(res, "/app/leads");
     }
@@ -2182,10 +2242,26 @@ const server = http.createServer(async (req, res) => {
         return ad - bd;
       });
       const autoAdded = (user.candidates || []).filter((c) => c.status === "auto_added").slice(-5).reverse();
+      let pendChanged = false;
+      for (const m of emails) {
+        const subj = m.subject || "";
+        const from = m.from || "";
+        if (!/representation/i.test(subj)) continue;
+        if (!/completed|complete|signed|executed/i.test(subj) && !/clickcontracts|docusign|dotloop|skyslope/i.test(from)) continue;
+        for (const c of contactsOf(user)) {
+          if (c.stage === "purchased" || c.welcome_state) continue;
+          const nm = (c.name || "").replace(/\s*\(Test\)\s*/gi, "").trim().toLowerCase();
+          if (nm.length > 3 && subj.toLowerCase().includes(nm)) { if (queuePendingEmail(user, c, "welcome", "A signed representation contract for them showed up in your email.")) pendChanged = true; }
+        }
+      }
+      if (pendChanged) saveStore(store);
       const notes = [];
       const newLeadsList = contactsOf(user).filter((c) => c.is_new && c.stage !== "purchased");
       for (const c of newLeadsList) {
         notes.push({ href: "/app/leads", title: `New lead: ${esc(c.name)}`, sub: `${esc(c.source || "New lead")}${c.note ? ` · ${esc(c.note)}` : ""}` });
+      }
+      for (const p of user.pending_emails || []) {
+        notes.push({ href: `/app/notifications#pe-${esc(p.id)}`, title: p.kind === "welcome" ? `Send the welcome email to ${esc(p.name)}?` : `Ask ${esc(p.name)} for a review?`, sub: esc(p.why || (p.kind === "welcome" ? "They signed a representation contract." : "They closed.")), kind: "pending_email", pid: p.id });
       }
       for (const f of dueNow) {
         notes.push({ href: "/app/leads", title: `Follow-up due: ${f.text}`, sub: `${dueLabel(f)}${f.note ? ` · ${f.note}` : ""}` });
@@ -2244,10 +2320,17 @@ const server = http.createServer(async (req, res) => {
       }
 
       if (url.pathname === "/app/notifications") {
+        const pendCards = (user.pending_emails || []).map((p) => {
+          const c = contactsOf(user).find((x) => x.id === p.contact_id);
+          const draft = c ? (p.kind === "welcome" ? welcomeEmail(user, c) : reviewEmail(user, c)) : null;
+          return `<div class="card" id="pe-${esc(p.id)}"><strong>${p.kind === "welcome" ? "Welcome email" : "Review ask"}: ${esc(p.name)}</strong><br><span class="muted">${esc(p.why || "")}</span>${draft ? `<br><span class="muted">To: ${esc(c.email || "no email on file")}</span><br><strong>${esc(draft.subject)}</strong><br>${esc(draft.body).replace(/\n/g, "<br>")}` : ""}<br>${c && c.email ? `<form class="inline" method="post" action="/api/pending-email/send"><input type="hidden" name="id" value="${esc(p.id)}"><button class="btn primary" type="submit">Send it</button></form> ` : `<span class="muted">No email on file for them. Add one on the Leads page and this will be ready.</span> `}<form class="inline" method="post" action="/api/pending-email/skip"><input type="hidden" name="id" value="${esc(p.id)}"><button class="btn" type="submit">Skip</button></form></div>`;
+        }).join("");
+        const restNotes = notes.filter((n) => n.kind !== "pending_email");
         return sendApp(page("Notifications", `
         ${head("Notifications")}
         ${errCard}
-        ${notes.length ? notes.map((n) => `<a class="note" href="${n.href}"><span class="ntitle">${esc(n.title)}</span><br><span class="muted">${esc(n.sub)}</span></a>`).join("") : `<p class="muted">Nothing needs you right now.</p>`}
+        ${pendCards}
+        ${restNotes.length ? restNotes.map((n) => `<a class="note" href="${n.href}"><span class="ntitle">${esc(n.title)}</span><br><span class="muted">${esc(n.sub)}</span></a>`).join("") : (user.pending_emails || []).length ? "" : `<p class="muted">Nothing needs you right now.</p>`}
       `));
       }
 
@@ -2572,6 +2655,13 @@ const server = http.createServer(async (req, res) => {
           <label><input type="radio" name="ai_model" value="fast"${prefs.ai_model !== "smart" ? " checked" : ""}> Fast drafts, cheapest, a fraction of a cent each</label><br>
           <label><input type="radio" name="ai_model" value="smart"${prefs.ai_model === "smart" ? " checked" : ""}> Smarter drafts, still under a cent each</label>
           <br><span class="muted">Uses your own AI key from Connections.</span>
+          </div>
+          <h2>Review links</h2>
+          <div class="card">
+          <span class="muted">Your review page links. When a client closes, the app drafts their review ask email with these in it and asks you before sending. Set them once, change them anytime.</span>
+          <label class="muted">Google</label><input type="url" name="review_google" value="${esc((user.review_links || {}).google || "")}" placeholder="https://...">
+          <label class="muted">Zillow</label><input type="url" name="review_zillow" value="${esc((user.review_links || {}).zillow || "")}" placeholder="https://...">
+          <label class="muted">Realtor.com</label><input type="url" name="review_realtor" value="${esc((user.review_links || {}).realtor || "")}" placeholder="https://...">
           </div>
           <h2>New lead intro email</h2>
           <div class="card">
