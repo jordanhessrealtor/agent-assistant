@@ -2334,12 +2334,16 @@ const server = http.createServer(async (req, res) => {
         const yr = todayStr.slice(0, 4);
         const monthTotal = receipts.filter((r) => (r.date || "").startsWith(ym)).reduce((s, r) => s + (Number(r.amount) || 0), 0);
         const yearTotal = receipts.filter((r) => (r.date || "").startsWith(yr)).reduce((s, r) => s + (Number(r.amount) || 0), 0);
-        const driveName = providerFor(user, "files") === "microsoft" ? "OneDrive" : "Google Drive";
+        const filesProv = providerFor(user, "files");
+        const filesConnected = filesProv === "google" || filesProv === "microsoft";
+        const driveName = filesProv === "microsoft" ? "OneDrive" : "Google Drive";
         return sendApp(page("Receipts", `
         ${head("Receipts")}
         <div class="card"><strong>$${monthTotal.toFixed(2)} this month</strong> · <span class="muted">$${yearTotal.toFixed(2)} this year</span><br><span class="muted">Snap a photo of a receipt and it is filed in your ${driveName}, in an Agent Assistant Receipts folder, with the amount logged here for expense tracking and tax time.</span></div>
+        ${filesConnected ? "" : `<div class="card"><strong>Connect an account to save receipt photos.</strong><br><span class="muted">The amounts you log still save here, but a receipt photo only files to your drive once Google or Microsoft is connected. Connect it once and every photo after that saves on its own.</span><br><a href="/app/connections">Go to Connections</a></div>`}
         <div class="card"><form method="post" action="/api/receipts/add" enctype="multipart/form-data">
-          <label>Receipt photo<input type="file" name="photo" accept="image/*,.pdf"></label>
+          <label>Take a photo<input type="file" name="photo" accept="image/*" capture="environment"></label>
+          <label>Or choose from your gallery<input type="file" name="photo" accept="image/*,.pdf"></label>
           <label>Amount $<input type="number" name="amount" step="0.01" min="0" inputmode="decimal" placeholder="0.00"></label>
           <label>Date<input type="date" name="date" value="${todayStr}"></label>
           <label>What was it for?<input type="text" name="note" placeholder="Listing photos, gas, signs..."></label>
