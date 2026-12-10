@@ -1333,6 +1333,68 @@ async function addCalendarEvent(store, user, { title, date, time, endTime, locat
   return r.json();
 }
 
+async function ensureReceiptsFolder(store, user) {
+  if (user.receipts_folder_id) return { id: user.receipts_folder_id, url: user.receipts_folder_url || "" };
+  const prov = providerFor(user, "files");
+  if (prov !== "google" && prov !== "microsoft") return null;
+  try {
+    let found = prov === "google" ? await googleFindFolder(store, user, "Agent Assistant Receipts") : await msFindFolder(store, user, "Agent Assistant Receipts");
+    if (!found) found = prov === "google" ? await googleCreateFolder(store, user, "Agent Assistant Receipts") : await msCreateFolder(store, user, "Agent Assistant Receipts");
+    if (found) { user.receipts_folder_id = found.id; user.receipts_folder_url = found.url; saveStore(store); return found; }
+  } catch (e) { /* folder is best-effort */ }
+  return null;
+}
+async function googleUploadFile(store, user, name, mimeType, buffer, parentId) {
+  const token = await accessToken(store, user);
+  const boundary = "aaUp" + Date.now().toString(36);
+  const meta = JSON.stringify(parentId ? { name, parents: [parentId] } : { name });
+  const body = Buffer.concat([Buffer.from("--" + boundary + "\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n" + meta + "\r\n--" + boundary + "\r\nContent-Type: " + (mimeType || "application/octet-stream") + "\r\n\r\n"), buffer, Buffer.from("\r\n--" + boundary + "--")]);
+  const r = await fetch("https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,webViewLink", { method: "POST", headers: { Authorization: "Bearer " + token, "Content-Type": "multipart/related; boundary=" + boundary }, body, signal: AbortSignal.timeout(45000) });
+  if (!r.ok) throw new Error("drive upload " + r.status);
+  const j = await r.json();
+  return { id: j.id, url: j.webViewLink || "" };
+}
+async function msUploadFile(store, user, name, buffer, parentId) {
+  const token = await msAccessToken(store, user);
+  const path = parentId ? "/me/drive/items/" + parentId + ":/" + encodeURIComponent(name) + ":/content" : "/me/drive/root:/" + encodeURIComponent(name) + ":/content";
+  const r = await fetch(MS_GRAPH + path, { method: "PUT", headers: { Authorization: "Bearer " + token }, body: buffer, signal: AbortSignal.timeout(45000) });
+  if (!r.ok) throw new Error("onedrive upload " + r.status);
+  const j = await r.json().catch(() => ({}));
+  return { id: j.id || "", url: j.webUrl || "" };
+}
+async function createReceiptFile(store, user, name, mimeType, buffer) {
+  const prov = providerFor(user, "files");
+  if (prov !== "google" && prov !== "microsoft") return null;
+  try {
+    const folder = await ensureReceiptsFolder(store, user);
+    if (prov === "google") return await googleUploadFile(store, user, name, mimeType, buffer, folder && folder.id);
+    return await msUploadFile(store, user, name, buffer, folder && folder.id);
+  } catch (e) { return null; }
+}
+function parseMultipart(buf, contentType) {
+  const m = /boundary=(.+)$/.exec(contentType || "");
+  if (!m) return [];
+  const boundary = "--" + m[1].trim();
+  const parts = [];
+  let start = buf.indexOf(boundary);
+  while (start !== -1) {
+    let p = start + boundary.length;
+    if (buf[p] === 13 && buf[p + 1] === 10) p += 2;
+    if (buf[p] === 45 && buf[p + 1] === 45) break;
+    const headEnd = buf.indexOf("\r\n\r\n", p);
+    if (headEnd === -1) break;
+    const head = buf.toString("utf8", p, headEnd);
+    const next = buf.indexOf(boundary, headEnd + 4);
+    if (next === -1) break;
+    const nameM = /name="([^"]+)"/.exec(head);
+    const fileM = /filename="([^"]*)"/.exec(head);
+    const typeM = /Content-Type:\s*([^\r\n]+)/i.exec(head);
+    parts.push({ name: nameM ? nameM[1] : "", filename: fileM ? fileM[1] : "", contentType: typeM ? typeM[1].trim() : "", data: buf.slice(headEnd + 4, next - 2) });
+    start = next;
+  }
+  return parts;
+}
+
 // ---------- routes ----------
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, BASE_URL);
@@ -1612,6 +1674,34 @@ const server = http.createServer(async (req, res) => {
       if (added.created) { await ensureLeadFolder(store, user, added.contact); saveStore(store); }
       return redirect(res, "/app/leads");
     }
+    if (url.pathname === "/api/receipts/add" && req.method === "POST") {
+      const chunks = [];
+      for await (const c of req) chunks.push(c);
+      const parts = parseMultipart(Buffer.concat(chunks), req.headers["content-type"]);
+      const field = (n) => { const p = parts.find((x) => x.name === n && !x.filename); return p ? p.data.toString("utf8").trim() : ""; };
+      const filePart = parts.find((x) => x.name === "photo" && x.filename);
+      const amount = parseFloat(field("amount")) || 0;
+      const date = /^\d{4}-\d{2}-\d{2}$/.test(field("date")) ? field("date") : new Date().toLocaleDateString("en-CA", { timeZone: "America/Chicago" });
+      const note = field("note").slice(0, 200);
+      let savedFile = null;
+      let fname = "";
+      if (filePart && filePart.data.length && filePart.data.length < 15 * 1024 * 1024) {
+        const ext = (filePart.filename.split(".").pop() || "jpg").replace(/[^a-zA-Z0-9]/g, "").slice(0, 5) || "jpg";
+        fname = "Receipt " + date + (amount ? " $" + amount.toFixed(2) : "") + "." + ext;
+        savedFile = await createReceiptFile(store, user, fname, filePart.contentType, filePart.data);
+      }
+      user.receipts = user.receipts || [];
+      user.receipts.unshift({ id: "r" + Date.now().toString(36), date, amount, note, file_id: savedFile ? savedFile.id : "", file_url: savedFile ? savedFile.url : "", name: fname, created_at: new Date().toISOString() });
+      saveStore(store);
+      return redirect(res, "/app/receipts");
+    }
+    if (url.pathname === "/api/receipts/delete" && req.method === "POST") {
+      const body = await readBody(req);
+      const rid = body.get("rid") || "";
+      user.receipts = (user.receipts || []).filter((r) => r.id !== rid);
+      saveStore(store);
+      return redirect(res, "/app/receipts");
+    }
     if (url.pathname === "/api/contacts/folder" && req.method === "POST") {
       const body = await readBody(req);
       const c = contactsOf(user).find((x) => x.id === body.get("id"));
@@ -1884,7 +1974,7 @@ const server = http.createServer(async (req, res) => {
       return redirect(res, "/app/flow");
     }
 
-    const appPaths = ["/app", "/app/emails", "/app/calendar", "/app/leads", "/app/calculator", "/app/connections", "/app/flow", "/app/files", "/app/settings", "/app/ooo", "/app/notifications"];
+    const appPaths = ["/app", "/app/emails", "/app/calendar", "/app/leads", "/app/calculator", "/app/receipts", "/app/connections", "/app/flow", "/app/files", "/app/settings", "/app/ooo", "/app/notifications"];
     if (appPaths.includes(url.pathname)) {
       const tabbarFor = (p) => {
         const key = p === "/app" || p === "/app/notifications" ? "today" : p === "/app/emails" || p === "/app/flow" ? "emails" : p === "/app/calendar" ? "calendar" : p === "/app/leads" ? "leads" : "more";
@@ -1892,7 +1982,7 @@ const server = http.createServer(async (req, res) => {
         return `<nav class="tabbar">${tab("/app", "🏠", "Today", "today")}${tab("/app/emails", "📧", "Emails", "emails")}${tab("/app/calendar", "📅", "Calendar", "calendar")}${tab("/app/leads", "🎯", "Leads", "leads")}${tab("/app/settings", "⚙️", "More", "more")}</nav>`;
       };
       const sendApp = (html) => sendHtml(res, 200, html.replace("</body>", `${tabbarFor(url.pathname)}</body>`));
-      const needsData = url.pathname !== "/app/leads" && url.pathname !== "/app/connections" && url.pathname !== "/app/flow" && url.pathname !== "/app/files" && url.pathname !== "/app/settings" && url.pathname !== "/app/ooo";
+      const needsData = url.pathname !== "/app/leads" && url.pathname !== "/app/connections" && url.pathname !== "/app/flow" && url.pathname !== "/app/files" && url.pathname !== "/app/settings" && url.pathname !== "/app/ooo" && url.pathname !== "/app/receipts";
       let events = [], emails = [], candidates = [], dataError = "";
       if (needsData) {
         try {
@@ -1988,6 +2078,7 @@ const server = http.createServer(async (req, res) => {
           <a class="tile" href="/app/connections"><div class="tic">🔗</div><div class="tname">Connections</div><div class="tsub">${esc([googleConnected(user) ? "Google" : "", msConnected(user) ? "Microsoft" : ""].filter(Boolean).join(" and ") || "Nothing")} connected${user.ai_key ? " · AI too" : ""}</div></a>
           <a class="tile" href="/app/files"><div class="tic">📁</div><div class="tname">Files</div><div class="tsub">Your ${providerFor(user, "files") === "microsoft" ? "OneDrive" : "Google Drive"}</div></a>
           <a class="tile" href="/app/calculator"><div class="tic">🧮</div><div class="tname">Commission calculator</div><div class="tsub">Price, split, and tax in seconds</div></a>
+          <a class="tile" href="/app/receipts"><div class="tic">🧾</div><div class="tname">Receipts</div><div class="tsub">Snap, save, track expenses</div></a>
           <a class="tile" href="https://agent.showingtime.com" target="_blank" rel="noopener"><div class="stlogo">Showing<span>Time</span></div><div class="tname">Schedule a showing</div><div class="tsub">Opens ShowingTime in a new tab</div></a>
           <a class="tile wide" href="sms:"><div class="tic">💬</div><div class="tname">Text messages</div><div class="tsub">Opens your messaging app</div></a>
           <a class="tile wide" href="/app/settings"><div class="tic">⚙️</div><div class="tname">Settings</div><div class="tsub">Notifications, replies, out of office</div></a>
@@ -2233,6 +2324,28 @@ const server = http.createServer(async (req, res) => {
           calc();
         })();
         </script>
+      `));
+      }
+
+      if (url.pathname === "/app/receipts") {
+        const receipts = user.receipts || [];
+        const todayStr = new Date().toLocaleDateString("en-CA", { timeZone: "America/Chicago" });
+        const ym = todayStr.slice(0, 7);
+        const yr = todayStr.slice(0, 4);
+        const monthTotal = receipts.filter((r) => (r.date || "").startsWith(ym)).reduce((s, r) => s + (Number(r.amount) || 0), 0);
+        const yearTotal = receipts.filter((r) => (r.date || "").startsWith(yr)).reduce((s, r) => s + (Number(r.amount) || 0), 0);
+        const driveName = providerFor(user, "files") === "microsoft" ? "OneDrive" : "Google Drive";
+        return sendApp(page("Receipts", `
+        ${head("Receipts")}
+        <div class="card"><strong>$${monthTotal.toFixed(2)} this month</strong> · <span class="muted">$${yearTotal.toFixed(2)} this year</span><br><span class="muted">Snap a photo of a receipt and it is filed in your ${driveName}, in an Agent Assistant Receipts folder, with the amount logged here for expense tracking and tax time.</span></div>
+        <div class="card"><form method="post" action="/api/receipts/add" enctype="multipart/form-data">
+          <label>Receipt photo<input type="file" name="photo" accept="image/*,.pdf"></label>
+          <label>Amount $<input type="number" name="amount" step="0.01" min="0" inputmode="decimal" placeholder="0.00"></label>
+          <label>Date<input type="date" name="date" value="${todayStr}"></label>
+          <label>What was it for?<input type="text" name="note" placeholder="Listing photos, gas, signs..."></label>
+          <button class="btn primary" type="submit">Save receipt</button>
+        </form></div>
+        ${receipts.length ? receipts.map((r) => `<div class="card"><strong>$${(Number(r.amount) || 0).toFixed(2)}</strong> <span class="muted">${esc(r.date || "")}</span>${r.note ? `<br>${esc(r.note)}` : ""}<br>${r.file_url ? `<a href="${esc(r.file_url)}" target="_blank" rel="noopener">View receipt</a> · ` : `<span class="muted">No photo saved</span> · `}<form class="inline" method="post" action="/api/receipts/delete" onsubmit="return confirm('Remove this receipt from the log? The photo stays in your drive.')"><input type="hidden" name="rid" value="${esc(r.id)}"><button class="btn" type="submit">Delete</button></form></div>`).join("") : `<p class="muted">No receipts yet. Add your first one above.</p>`}
       `));
       }
 
