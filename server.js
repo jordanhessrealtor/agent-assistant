@@ -1215,8 +1215,9 @@ function addContact(user, fields) {
 }
 function defaultIntro(user, c) {
   const tpl = (user.prefs && user.prefs.intro_template) || "";
-  const first = (c.name || "").split(/\s+/)[0] || "there";
-  if (tpl) return tpl.split("{first}").join(first).split("{name}").join(c.name || "").split("{source}").join(c.source || "your inquiry").split("{property}").join(c.note || "");
+  const cleanName = (c.name || "").replace(/^test\b[\s:,-]*/i, "").replace(/\s*\(test\)\s*$/i, "").trim();
+  const first = (cleanName.split(/\s+/)[0] || "there");
+  if (tpl) return tpl.split("{first}").join(first).split("{name}").join(cleanName).split("{source}").join(c.source || "your inquiry").split("{property}").join(c.note || "");
   return `Hi ${first}, this is ${user.name || "your agent"}. I got your contact info from ${c.source || "a lead alert"}${c.note ? `, and I see you were interested in ${c.note}` : ""}. I am happy to answer any questions you have right away, or set up a showing for a time and day that works for us.`;
 }
 async function sendGmailNew(store, user, to, subject, bodyText) {
