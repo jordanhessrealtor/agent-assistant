@@ -219,9 +219,11 @@ function page(title, body) {
   .tile .stlogo { font-size: 1.12rem; letter-spacing: -0.3px; }
   .back { text-decoration: none; font-size: 0.95rem; }
   ul { padding-left: 1.1em; } li { margin: 0.35em 0; }
-  input[type=email], input[type=text], input[type=password], input[type=datetime-local], input[type=date], input[type=time], input[type=tel], textarea, select { width: 100%; padding: 10px; border-radius: 8px; border: 1px solid #ddd3ba; background: #ffffff; color: #1c2430; box-sizing: border-box; font: inherit; margin: 4px 0; }
+  input[type=email], input[type=text], input[type=url], input[type=password], input[type=datetime-local], input[type=date], input[type=time], input[type=tel], textarea, select { width: 100%; padding: 10px; border-radius: 8px; border: 1px solid #ddd3ba; background: #ffffff; color: #1c2430; box-sizing: border-box; font: inherit; margin: 4px 0; }
   textarea { margin: 8px 0; }
   form.inline { display: flex; gap: 8px; } form.inline input { flex: 1; }
+  label.flabel { display: block; margin: 10px 0 2px; font-weight: 600; }
+  .linkrow { display: flex; gap: 8px; align-items: stretch; } .linkrow input { flex: 1; min-width: 0; }
   form.ifl { display: inline; }
   .acts { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-top: 8px; }
   .acts select { width: auto; }
@@ -1802,6 +1804,14 @@ const server = http.createServer(async (req, res) => {
       res.writeHead(200, { "Content-Type": "application/json" });
       return res.end(JSON.stringify({ ok: true, sent }));
     }
+    if (url.pathname === "/api/settings/review-link" && req.method === "POST") {
+      const body = await readBody(req);
+      const which = body.get("which");
+      user.review_links = user.review_links || {};
+      if (["google", "zillow", "realtor"].includes(which)) user.review_links[which] = (body.get("link") || "").trim();
+      saveStore(store);
+      return redirect(res, "/app/settings");
+    }
     if (url.pathname === "/api/settings/prefs" && req.method === "POST") {
       const body = await readBody(req);
       user.prefs = user.prefs || {};
@@ -1809,7 +1819,6 @@ const server = http.createServer(async (req, res) => {
       user.prefs.push_candidates = !!body.get("push_candidates");
       user.prefs.ai_model = body.get("ai_model") === "smart" ? "smart" : "fast";
       user.prefs.intro_template = (body.get("intro_template") || "").trim();
-      user.review_links = { google: (body.get("review_google") || "").trim(), zillow: (body.get("review_zillow") || "").trim(), realtor: (body.get("review_realtor") || "").trim() };
       user.signature = { enabled: !!body.get("sig_enabled"), name: (body.get("sig_name") || "").trim(), phone: (body.get("sig_phone") || "").trim(), brokerage: (body.get("sig_brokerage") || "").trim() };
       saveStore(store);
       return redirect(res, "/app/settings");
@@ -2720,17 +2729,10 @@ const server = http.createServer(async (req, res) => {
           <h2>Email signature</h2>
           <div class="card">
           <label><input type="checkbox" name="sig_enabled"${(user.signature || {}).enabled ? " checked" : ""}> Add my signature to emails the app sends</label>
-          <label class="muted">Your name</label><input type="text" name="sig_name" value="${esc((user.signature || {}).name || "")}" placeholder="Your name">
-          <label class="muted">Phone</label><input type="tel" name="sig_phone" value="${esc((user.signature || {}).phone || "")}" placeholder="(218) 555-0100">
-          <label class="muted">Brokerage</label><input type="text" name="sig_brokerage" value="${esc((user.signature || {}).brokerage || "")}" placeholder="Your brokerage">
+          <label class="flabel">Your name</label><input type="text" name="sig_name" value="${esc((user.signature || {}).name || "")}" placeholder="Your name">
+          <label class="flabel">Phone</label><input type="tel" name="sig_phone" value="${esc((user.signature || {}).phone || "")}" placeholder="(218) 555-0100">
+          <label class="flabel">Brokerage</label><input type="text" name="sig_brokerage" value="${esc((user.signature || {}).brokerage || "")}" placeholder="Your brokerage">
           <span class="muted">When it is on, your name, phone, and brokerage ride at the bottom of every email the app sends for you, intro emails, lead emails, replies, and the welcome and review emails.</span>
-          </div>
-          <h2>Review links</h2>
-          <div class="card">
-          <span class="muted">Your review page links. When a client closes, the app drafts their review ask email with these in it and asks you before sending. Set them once, change them anytime.</span>
-          <label class="muted">Google</label><input type="url" name="review_google" value="${esc((user.review_links || {}).google || "")}" placeholder="https://...">
-          <label class="muted">Zillow</label><input type="url" name="review_zillow" value="${esc((user.review_links || {}).zillow || "")}" placeholder="https://...">
-          <label class="muted">Realtor.com</label><input type="url" name="review_realtor" value="${esc((user.review_links || {}).realtor || "")}" placeholder="https://...">
           </div>
           <h2>New lead intro email</h2>
           <div class="card">
@@ -2739,6 +2741,11 @@ const server = http.createServer(async (req, res) => {
           </div>
           <button class="btn primary" type="submit">Save settings</button>
         </form>
+        <h2>Review links</h2>
+        <div class="card">
+        <span class="muted">Your review page links. When a client closes, the app drafts their review ask email with these in it and asks you before sending. Paste a link and tap Save link. It stays here so you can see it is saved.</span>
+        ${[["google", "Google"], ["zillow", "Zillow"], ["realtor", "Realtor.com"]].map(([k, label]) => `<form method="post" action="/api/settings/review-link" data-done="Link saved"><input type="hidden" name="which" value="${k}"><label class="flabel">${label}</label><div class="linkrow"><input type="url" name="link" value="${esc((user.review_links || {})[k] || "")}" placeholder="https://..."><button class="btn" type="submit">Save link</button></div></form>`).join("")}
+        </div>
         <h2>Out of office</h2>
         <div class="card"><strong>Status:</strong> ${esc(oooState)}<br><span class="muted">Set your dates, hours, and the reply message.</span><br><a href="/app/ooo">Open out of office</a></div>
         <h2>Account</h2>
