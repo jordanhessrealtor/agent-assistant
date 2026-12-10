@@ -2334,6 +2334,7 @@ const server = http.createServer(async (req, res) => {
         return d.toLocaleString("en-US", { weekday: "short", hour: "numeric", minute: "2-digit", timeZone: DEFAULT_TZ });
       };
       const open = user.followups.filter((f) => !f.done);
+      const activeLeads = (user.contacts || []).filter((c) => c.stage !== "purchased");
       const done = user.followups.filter((f) => f.done);
       const nowMs = Date.now();
       const dueLabel = (f) => (f.due ? new Date(f.due).toLocaleString("en-US", { weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit", timeZone: DEFAULT_TZ }) : "");
@@ -2409,7 +2410,7 @@ const server = http.createServer(async (req, res) => {
         <div class="tiles">
           <a class="tile" href="/app/emails">${badge(candidates.length)}<div class="tic">📧</div><div class="tname">Emails</div><div class="tsub">${candidates.length ? `${candidates.length} waiting on your answer` : "Invites and scheduling offers"}</div></a>
           <a class="tile" href="/app/calendar">${badge(eventsLeft.length)}<div class="tic">📅</div><div class="tname">Calendar</div><div class="tsub">${events.length === 0 ? "No events today" : eventsLeft.length ? `${eventsLeft.length} event${eventsLeft.length === 1 ? "" : "s"} left today` : "All done today"}</div></a>
-          <a class="tile" href="/app/leads">${badge(newLeadsList.length + dueNow.length)}<div class="tic">🎯</div><div class="tname">Leads</div><div class="tsub">${newLeadsList.length ? `${newLeadsList.length} new lead${newLeadsList.length === 1 ? "" : "s"}` : dueNow.length ? `${dueNow.length} due now · ${open.length} open` : `${open.length} open`}</div></a>
+          <a class="tile" href="/app/leads">${badge(newLeadsList.length + dueNow.length)}<div class="tic">🎯</div><div class="tname">Leads</div><div class="tsub">${newLeadsList.length ? `${newLeadsList.length} new lead${newLeadsList.length === 1 ? "" : "s"}` : dueNow.length ? `${dueNow.length} follow-up${dueNow.length === 1 ? "" : "s"} due now` : activeLeads.length ? `${activeLeads.length} lead${activeLeads.length === 1 ? "" : "s"}` : "No leads yet"}</div></a>
           <a class="tile" href="/app/receipts"><div class="tic">🧾</div><div class="tname">Receipts</div><div class="tsub">Snap, save, track expenses</div></a>
           <a class="tile" href="/app/files"><div class="tic">📁</div><div class="tname">Files</div><div class="tsub">Your app folder in ${providerFor(user, "files") === "microsoft" ? "OneDrive" : "Google Drive"}</div></a>
           <a class="tile" href="/app/calculator"><div class="tic">🧮</div><div class="tname">Commission calculator</div><div class="tsub">Price, split, and tax in seconds</div></a>
