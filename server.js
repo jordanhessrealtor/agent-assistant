@@ -532,7 +532,13 @@ async function mailHighlights(store, user) { return providerFor(user, "mail") ==
 async function mailFull(store, user, id) { return providerFor(user, "mail") === "microsoft" ? msGetFullMessage(store, user, id) : getFullMessage(store, user, id); }
 async function mailMarkRead(store, user, id) { return providerFor(user, "mail") === "microsoft" ? msMarkRead(store, user, id) : markRead(store, user, id); }
 async function mailReply(store, user, msg, text) { return providerFor(user, "mail") === "microsoft" ? msSendReply(store, user, msg, text) : sendGmailReply(store, user, msg, text); }
-async function mailSendNew(store, user, to, subject, text) { return providerFor(user, "mail") === "microsoft" ? msSendNew(store, user, to, subject, text) : sendGmailNew(store, user, to, subject, text); }
+function emailSignature(user) {
+  const s = user.signature || {};
+  if (!s.enabled) return "";
+  const bits = [(s.name || user.name || "").trim(), (s.phone || "").trim(), (s.brokerage || "").trim()].filter(Boolean);
+  return bits.length ? "\n\n--\n" + bits.join("\n") : "";
+}
+async function mailSendNew(store, user, to, subject, text) { const body = String(text || "") + emailSignature(user); return providerFor(user, "mail") === "microsoft" ? msSendNew(store, user, to, subject, body) : sendGmailNew(store, user, to, subject, body); }
 async function calToday(store, user) { return providerFor(user, "calendar") === "microsoft" ? msTodayEvents(store, user) : todayEvents(store, user); }
 async function calMonth(store, user, y, mo) { return providerFor(user, "calendar") === "microsoft" ? msMonthEvents(store, user, y, mo) : monthEvents(store, user, y, mo); }
 async function calEventsOnDay(store, user, day) { return providerFor(user, "calendar") === "microsoft" ? msEventsOnDay(store, user, day) : eventsOnDay(store, user, day); }
@@ -1796,6 +1802,7 @@ const server = http.createServer(async (req, res) => {
       user.prefs.ai_model = body.get("ai_model") === "smart" ? "smart" : "fast";
       user.prefs.intro_template = (body.get("intro_template") || "").trim();
       user.review_links = { google: (body.get("review_google") || "").trim(), zillow: (body.get("review_zillow") || "").trim(), realtor: (body.get("review_realtor") || "").trim() };
+      user.signature = { enabled: !!body.get("sig_enabled"), name: (body.get("sig_name") || "").trim(), phone: (body.get("sig_phone") || "").trim(), brokerage: (body.get("sig_brokerage") || "").trim() };
       saveStore(store);
       return redirect(res, "/app/settings");
     }
@@ -2701,6 +2708,14 @@ const server = http.createServer(async (req, res) => {
           <label><input type="radio" name="ai_model" value="fast"${prefs.ai_model !== "smart" ? " checked" : ""}> Fast drafts, cheapest, a fraction of a cent each</label><br>
           <label><input type="radio" name="ai_model" value="smart"${prefs.ai_model === "smart" ? " checked" : ""}> Smarter drafts, still under a cent each</label>
           <br><span class="muted">Uses your own AI key from Connections.</span>
+          </div>
+          <h2>Email signature</h2>
+          <div class="card">
+          <label><input type="checkbox" name="sig_enabled"${(user.signature || {}).enabled ? " checked" : ""}> Add my signature to emails the app sends</label>
+          <label class="muted">Your name</label><input type="text" name="sig_name" value="${esc((user.signature || {}).name || "")}" placeholder="Your name">
+          <label class="muted">Phone</label><input type="tel" name="sig_phone" value="${esc((user.signature || {}).phone || "")}" placeholder="(218) 555-0100">
+          <label class="muted">Brokerage</label><input type="text" name="sig_brokerage" value="${esc((user.signature || {}).brokerage || "")}" placeholder="Your brokerage">
+          <span class="muted">When it is on, your name, phone, and brokerage ride at the bottom of every email the app sends for you, intro emails, lead emails, replies, and the welcome and review emails.</span>
           </div>
           <h2>Review links</h2>
           <div class="card">
