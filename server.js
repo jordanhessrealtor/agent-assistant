@@ -1709,6 +1709,28 @@ const server = http.createServer(async (req, res) => {
       if (body.get("ajax") === "1") { res.writeHead(200, { "Content-Type": "application/json" }); return res.end(JSON.stringify(c && c.folder_url ? { ok: true, url: c.folder_url } : { ok: false })); }
       return redirect(res, "/app/leads" + (c && c.stage === "purchased" ? "?view=past" : ""));
     }
+    if (url.pathname === "/api/contacts/upload" && req.method === "POST") {
+      const chunks = [];
+      for await (const ch of req) chunks.push(ch);
+      const parts = parseMultipart(Buffer.concat(chunks), req.headers["content-type"]);
+      const field = (n) => { const p = parts.find((x) => x.name === n && !x.filename); return p ? p.data.toString("utf8").trim() : ""; };
+      const filePart = parts.find((x) => x.name === "file" && x.filename);
+      const c = contactsOf(user).find((x) => x.id === field("id"));
+      let ok = false;
+      if (c && filePart && filePart.data.length && filePart.data.length < 15 * 1024 * 1024) {
+        if (await ensureLeadFolder(store, user, c)) {
+          saveStore(store);
+          try {
+            const prov = providerFor(user, "files");
+            const fname = String(filePart.filename).split(/[\\/]/).pop().slice(0, 120) || "file";
+            if (prov === "google") { await googleUploadFile(store, user, fname, filePart.contentType, filePart.data, c.folder_id); ok = true; }
+            else if (prov === "microsoft") { await msUploadFile(store, user, fname, filePart.data, c.folder_id); ok = true; }
+          } catch (e) { ok = false; }
+        }
+      }
+      res.writeHead(200, { "Content-Type": "application/json" });
+      return res.end(JSON.stringify({ ok }));
+    }
     if (url.pathname === "/api/contacts/import" && req.method === "POST") {
       const body = await readBody(req);
       const recs = parseContactsImport(body.get("text") || "");
@@ -2204,7 +2226,7 @@ const server = http.createServer(async (req, res) => {
           ${c.stage === "purchased" && c.purchased_at ? `<br><span class="muted">Purchased ${esc(new Date(c.purchased_at).toLocaleDateString("en-US", { timeZone: DEFAULT_TZ }))}</span>` : ""}
           <div class="acts">
             ${c.phone ? `<a class="btn" href="sms:${esc(c.phone)}">Text</a>` : ""}
-            <span data-folderwrap="${c.id}">${c.folder_url ? `<a class="btn" href="${esc(c.folder_url)}" target="_blank" rel="noopener">📁 Folder</a>` : `<form class="ifl" method="post" action="/api/contacts/folder" data-folderform="1"><input type="hidden" name="id" value="${c.id}"><button class="btn" type="submit">Create folder</button></form>`}</span>
+            <span data-folderwrap="${c.id}">${c.folder_url ? `<a class="btn" href="${esc(c.folder_url)}" target="_blank" rel="noopener">📁 Folder</a> <label class="btn">Add file<input type="file" data-fileinput="${c.id}" style="display:none"></label>` : `<form class="ifl" method="post" action="/api/contacts/folder" data-folderform="1"><input type="hidden" name="id" value="${c.id}"><button class="btn" type="submit">Create folder</button></form>`}</span>
             ${c.is_new ? `<form class="ifl" method="post" action="/api/contacts/contacted"><input type="hidden" name="id" value="${c.id}"><button class="btn" type="submit">Mark contacted</button></form>` : ""}
             ${c.is_new ? `<form class="ifl" method="post" action="/api/contacts/dismiss"><input type="hidden" name="id" value="${c.id}"><button class="btn" type="submit">Dismiss</button></form>` : ""}
           </div>
@@ -2271,7 +2293,8 @@ const server = http.createServer(async (req, res) => {
         var si = document.getElementById("lead-search");
         if (si) { si.addEventListener("input", function () { var q = si.value.toLowerCase(); document.querySelectorAll(".ccard").forEach(function (el) { el.style.display = !q || (el.getAttribute("data-q") || "").indexOf(q) >= 0 ? "" : "none"; }); }); }
         function aaToast(msg) { var t = document.getElementById("aa-toast"); if (!t) return; t.textContent = msg; t.style.opacity = "1"; t.style.transform = "translate(-50%, 0)"; clearTimeout(t._h); t._h = setTimeout(function () { t.style.opacity = "0"; t.style.transform = "translate(-50%, 16px)"; }, 2000); }
-        document.querySelectorAll("[data-folderform]").forEach(function (f) { f.addEventListener("submit", function (ev) { ev.preventDefault(); var btn = f.querySelector("button"); if (!btn || btn.disabled) return; btn.disabled = true; btn.textContent = "Creating..."; var cid = f.querySelector("input[name=id]").value; var body = new URLSearchParams(); body.set("id", cid); body.set("ajax", "1"); fetch("/api/contacts/folder", { method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" }, body: body.toString() }).then(function (r) { return r.json(); }).then(function (j) { if (j && j.ok) { aaToast("Folder created"); setTimeout(function () { var w = document.querySelector("[data-folderwrap='" + cid + "']"); if (w) w.innerHTML = "<a class='btn' href='" + j.url + "' target='_blank' rel='noopener'>📁 Folder</a>"; }, 5000); } else { aaToast("Folder could not be created. Check Connections."); setTimeout(function () { btn.disabled = false; btn.textContent = "Create folder"; }, 5000); } }).catch(function () { aaToast("Folder could not be created. Check Connections."); setTimeout(function () { btn.disabled = false; btn.textContent = "Create folder"; }, 5000); }); }); });
+        document.querySelectorAll("[data-folderform]").forEach(function (f) { f.addEventListener("submit", function (ev) { ev.preventDefault(); var btn = f.querySelector("button"); if (!btn || btn.disabled) return; btn.disabled = true; btn.textContent = "Creating..."; var cid = f.querySelector("input[name=id]").value; var body = new URLSearchParams(); body.set("id", cid); body.set("ajax", "1"); fetch("/api/contacts/folder", { method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" }, body: body.toString() }).then(function (r) { return r.json(); }).then(function (j) { if (j && j.ok) { aaToast("Folder created"); setTimeout(function () { var w = document.querySelector("[data-folderwrap='" + cid + "']"); if (w) w.innerHTML = "<a class='btn' href='" + j.url + "' target='_blank' rel='noopener'>📁 Folder</a> <label class='btn'>Add file<input type='file' data-fileinput='" + cid + "' style='display:none'></label>"; }, 5000); } else { aaToast("Folder could not be created. Check Connections."); setTimeout(function () { btn.disabled = false; btn.textContent = "Create folder"; }, 5000); } }).catch(function () { aaToast("Folder could not be created. Check Connections."); setTimeout(function () { btn.disabled = false; btn.textContent = "Create folder"; }, 5000); }); }); });
+        document.addEventListener("change", function (ev) { var inp = ev.target; if (!inp || !inp.getAttribute || inp.getAttribute("data-fileinput") === null) return; var cid2 = inp.getAttribute("data-fileinput"); var file = inp.files && inp.files[0]; if (!file) return; var lbl = inp.closest ? inp.closest("label") : null; if (lbl) lbl.style.opacity = ".5"; var fd = new FormData(); fd.set("id", cid2); fd.set("file", file); fetch("/api/contacts/upload", { method: "POST", body: fd }).then(function (r) { return r.json(); }).then(function (j) { aaToast(j && j.ok ? "File added to the folder" : "That file could not be added. Check Connections."); if (lbl) lbl.style.opacity = ""; inp.value = ""; }).catch(function () { aaToast("That file could not be added. Check Connections."); if (lbl) lbl.style.opacity = ""; inp.value = ""; }); });
         var fi = document.getElementById("imp-file");
         if (fi) { fi.addEventListener("change", function () { var f = fi.files && fi.files[0]; if (!f) return; var r = new FileReader(); r.onload = function () { document.getElementById("imp-text").value = String(r.result || ""); }; r.readAsText(f); }); }
         </script>
