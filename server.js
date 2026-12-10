@@ -167,6 +167,7 @@ function page(title, body) {
   .eyebrow { text-transform: uppercase; letter-spacing: 0.08em; font-size: 0.75rem; color: #8a7f63; font-weight: 700; }
   .card { background: #ffffff; border: 1px solid #eadfce; border-radius: 14px; padding: 14px 16px; margin: 10px 0; box-shadow: 0 2px 8px rgba(10,31,60,0.05); }
   .btn { display: inline-block; padding: 12px 18px; border-radius: 10px; border: 1px solid #ddd3ba; background: #ffffff; color: #1c2430; text-decoration: none; font-weight: 600; }
+  .btn.working { background: #c9a227 !important; border-color: #c9a227 !important; color: #1c2430 !important; }
   .btn.primary { background: #0a1f3c; color: #fff; border-color: #0a1f3c; }
   .auth { max-width: 420px; margin: 5vh auto 0; text-align: center; }
   .brand { font-family: "Sora", system-ui, sans-serif; font-weight: 800; font-size: 2.1rem; letter-spacing: -0.02em; margin: 0.1em 0 0; }
@@ -229,7 +230,7 @@ function page(title, body) {
   .tabbar a { color: #aebdd0; text-decoration: none; font-size: 0.68rem; text-align: center; padding: 4px 8px; line-height: 1.25; }
   .tabbar a .tic2 { font-size: 1.15rem; display: block; }
   .tabbar a.on { color: #ffffff; font-weight: 700; }
-</style></head><body>${body}</body></html>`;
+</style></head><body>${body}${FLASH_JS}</body></html>`;
 }
 function sendHtml(res, status, html) {
   res.writeHead(status, { "Content-Type": "text/html; charset=utf-8" });
@@ -1300,7 +1301,8 @@ function queuePendingEmail(user, contact, kind, why) {
   contact[flag] = "pending";
   return true;
 }
-const CONFIRM2_JS = `<script>document.addEventListener("click", function (ev) { var t = ev.target; if (!t || !t.closest) return; var form = t.closest("form[data-confirm2]"); if (!form) return; var btn = form.querySelector("button[type=submit]"); if (!btn || (t !== btn && !btn.contains(t))) return; if (form.getAttribute("data-armed") === "1") return; ev.preventDefault(); form.setAttribute("data-armed", "1"); var old = btn.textContent; btn.textContent = "Tap again to confirm"; setTimeout(function () { form.removeAttribute("data-armed"); btn.textContent = old; }, 3000); });</script>`;
+const CONFIRM2_JS = `<script>document.addEventListener("click", function (ev) { var t = ev.target; if (!t || !t.closest) return; var form = t.closest("form[data-confirm2]"); if (!form) return; var btn = form.querySelector("button[type=submit]"); if (!btn || (t !== btn && !btn.contains(t))) return; if (form.getAttribute("data-armed") === "1") return; ev.preventDefault(); form.setAttribute("data-armed", "1"); btn.classList.add("working"); var old = btn.textContent; btn.textContent = "Tap again to confirm"; setTimeout(function () { form.removeAttribute("data-armed"); btn.classList.remove("working"); btn.textContent = old; }, 3000); });</script>`;
+const FLASH_JS = `<script>(function () { function toast(msg) { var el = document.getElementById("aa-toast"); if (!el) { el = document.createElement("div"); el.id = "aa-toast"; el.setAttribute("style", "position:fixed;left:50%;bottom:84px;transform:translate(-50%,20px);background:#1c2430;color:#fff;padding:10px 18px;border-radius:999px;font-weight:600;opacity:0;pointer-events:none;transition:all .25s;z-index:60"); document.body.appendChild(el); } el.textContent = msg; el.style.opacity = "1"; el.style.transform = "translate(-50%,0)"; setTimeout(function () { el.style.opacity = "0"; el.style.transform = "translate(-50%,20px)"; }, 2200); } function setFlash(m) { try { sessionStorage.setItem("aa_flash", m); } catch (e) {} } document.addEventListener("submit", function (ev) { var f = ev.target; if (!f || !f.getAttribute) return; var m = f.getAttribute("data-done"); if (!m) return; setFlash(m); var btn = f.querySelector("button[type=submit]"); if (btn) btn.classList.add("working"); }); document.addEventListener("change", function (ev) { var t = ev.target; var f = t && t.form; if (f && f.getAttribute && f.getAttribute("data-done")) setFlash(f.getAttribute("data-done")); }); var m = null; try { m = sessionStorage.getItem("aa_flash"); if (m) sessionStorage.removeItem("aa_flash"); } catch (e) {} if (m) { if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", function () { toast(m); }); else toast(m); } })();</script>`;
 function parseContactsImport(text) {
   const out = [];
   const t = String(text || "");
@@ -2324,7 +2326,7 @@ const server = http.createServer(async (req, res) => {
         const pendCards = (user.pending_emails || []).map((p) => {
           const c = contactsOf(user).find((x) => x.id === p.contact_id);
           const draft = c ? (p.kind === "welcome" ? welcomeEmail(user, c) : reviewEmail(user, c)) : null;
-          return `<div class="card" id="pe-${esc(p.id)}"><strong>${p.kind === "welcome" ? "Welcome email" : "Review ask"}: ${esc(p.name)}</strong><br><span class="muted">${esc(p.why || "")}</span>${draft ? `<br><span class="muted">To: ${esc(c.email || "no email on file")}</span><br><strong>${esc(draft.subject)}</strong><br>${esc(draft.body).replace(/\n/g, "<br>")}` : ""}<br>${c && c.email ? `<form class="inline" method="post" action="/api/pending-email/send"><input type="hidden" name="id" value="${esc(p.id)}"><button class="btn primary" type="submit">Send it</button></form> ` : `<span class="muted">No email on file for them. Add one on the Leads page and this will be ready.</span> `}<form class="inline" method="post" action="/api/pending-email/skip"><input type="hidden" name="id" value="${esc(p.id)}"><button class="btn" type="submit">Skip</button></form></div>`;
+          return `<div class="card" id="pe-${esc(p.id)}"><strong>${p.kind === "welcome" ? "Welcome email" : "Review ask"}: ${esc(p.name)}</strong><br><span class="muted">${esc(p.why || "")}</span>${draft ? `<br><span class="muted">To: ${esc(c.email || "no email on file")}</span><br><strong>${esc(draft.subject)}</strong><br>${esc(draft.body).replace(/\n/g, "<br>")}` : ""}<br>${c && c.email ? `<form class="inline" method="post" action="/api/pending-email/send" data-done="Email sent"><input type="hidden" name="id" value="${esc(p.id)}"><button class="btn primary" type="submit">Send it</button></form> ` : `<span class="muted">No email on file for them. Add one on the Leads page and this will be ready.</span> `}<form class="inline" method="post" action="/api/pending-email/skip" data-done="Skipped"><input type="hidden" name="id" value="${esc(p.id)}"><button class="btn" type="submit">Skip</button></form></div>`;
         }).join("");
         const restNotes = notes.filter((n) => n.kind !== "pending_email");
         return sendApp(page("Notifications", `
@@ -2347,8 +2349,8 @@ const server = http.createServer(async (req, res) => {
         ${candidates.length ? `<h2>Needs your answer</h2>
         <p class="muted">Found in your email and not on your calendar. These stay here until you answer each one.</p>
         ${candidates.map((c) => `<div class="card" id="cand-${esc(c.id)}"><strong>${esc(plain(c.title))}</strong><br><span class="muted">${esc(c.label)} · from ${esc(c.from)}</span><br>
-          <form class="inline" method="post" action="/api/calendar/add"><input type="hidden" name="cid" value="${esc(c.id)}"><input type="hidden" name="title" value="${esc(c.title)}"><input type="hidden" name="date" value="${esc(c.date)}"><input type="hidden" name="time" value="${esc(c.time)}"><button class="btn primary" type="submit">Add to calendar</button></form>
-          <form class="inline" method="post" action="/api/calendar/dismiss"><input type="hidden" name="cid" value="${esc(c.id)}"><button class="btn" type="submit">No</button></form></div>`).join("")}` : `<p class="muted">Nothing waiting on your answer.</p>`}
+          <form class="inline" method="post" action="/api/calendar/add" data-done="Added to your calendar"><input type="hidden" name="cid" value="${esc(c.id)}"><input type="hidden" name="title" value="${esc(c.title)}"><input type="hidden" name="date" value="${esc(c.date)}"><input type="hidden" name="time" value="${esc(c.time)}"><button class="btn primary" type="submit">Add to calendar</button></form>
+          <form class="inline" method="post" action="/api/calendar/dismiss" data-done="Dismissed"><input type="hidden" name="cid" value="${esc(c.id)}"><button class="btn" type="submit">No</button></form></div>`).join("")}` : `<p class="muted">Nothing waiting on your answer.</p>`}
         <h2>Email checks</h2>
         <p class="muted">Unread only. Skip shelves an email for 12 hours, then it comes back if it is still unread. Mark as read, or sending a reply, takes it off this list for good.</p>
         ${!user.ai_key ? `<div class="card"><strong>Suggested replies and email summaries need Claude.</strong><br><span class="muted">Connect your Claude account with an API key and both switch on.</span><br><a href="/app/connections">Set it up on Connections</a></div>` : ""}
@@ -2359,11 +2361,11 @@ const server = http.createServer(async (req, res) => {
             : "";
           const card = !s ? "" : s.error
             ? `<div class="card"><strong>Suggested reply did not work.</strong><br><span class="muted">${esc(s.error)}</span></div>`
-            : `<div class="card">${s.action ? `<strong>Suggested move:</strong> ${esc(s.action)}<br>` : ""}<form method="post" action="/api/ai/send"><input type="hidden" name="mid" value="${esc(m.id)}"><textarea name="body" rows="7">${esc(s.draft)}</textarea><button class="btn primary" type="submit">Send reply</button></form><form class="inline" method="post" action="/api/ai/dismiss"><input type="hidden" name="mid" value="${esc(m.id)}"><button class="btn" type="submit">Dismiss</button></form></div>`;
-          const replyUi = `<div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px"><button class="btn" type="button" data-replybtn="replybox-${esc(m.id)}">Reply</button><form method="post" action="/api/emails/skip" style="margin:0"><input type="hidden" name="mid" value="${esc(m.id)}"><button class="btn" type="submit">Skip</button></form><form method="post" action="/api/emails/read" data-readform="mail-${esc(m.id)}" style="margin:0"><input type="hidden" name="mid" value="${esc(m.id)}"><button class="btn" type="submit">Mark as read</button></form></div><div id="replybox-${esc(m.id)}" style="display:none"><form method="post" action="/api/emails/reply"><input type="hidden" name="mid" value="${esc(m.id)}"><textarea name="body" rows="4" id="reply-${esc(m.id)}" placeholder="Type a reply, or tap Speak and talk"></textarea><button class="btn" type="button" data-mic="reply-${esc(m.id)}">🎤 Speak</button> <button class="btn primary" type="submit">Send reply</button></form></div>`;
+            : `<div class="card">${s.action ? `<strong>Suggested move:</strong> ${esc(s.action)}<br>` : ""}<form method="post" action="/api/ai/send" data-done="Reply sent"><input type="hidden" name="mid" value="${esc(m.id)}"><textarea name="body" rows="7">${esc(s.draft)}</textarea><button class="btn primary" type="submit">Send reply</button></form><form class="inline" method="post" action="/api/ai/dismiss" data-done="Draft dismissed"><input type="hidden" name="mid" value="${esc(m.id)}"><button class="btn" type="submit">Dismiss</button></form></div>`;
+          const replyUi = `<div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px"><button class="btn" type="button" data-replybtn="replybox-${esc(m.id)}">Reply</button><form method="post" action="/api/emails/skip" data-done="Skipped for now" style="margin:0"><input type="hidden" name="mid" value="${esc(m.id)}"><button class="btn" type="submit">Skip</button></form><form method="post" action="/api/emails/read" data-done="Marked as read" data-readform="mail-${esc(m.id)}" style="margin:0"><input type="hidden" name="mid" value="${esc(m.id)}"><button class="btn" type="submit">Mark as read</button></form></div><div id="replybox-${esc(m.id)}" style="display:none"><form method="post" action="/api/emails/reply" data-done="Reply sent"><input type="hidden" name="mid" value="${esc(m.id)}"><textarea name="body" rows="4" id="reply-${esc(m.id)}" placeholder="Type a reply, or tap Speak and talk"></textarea><button class="btn" type="button" data-mic="reply-${esc(m.id)}">🎤 Speak</button> <button class="btn primary" type="submit">Send reply</button></form></div>`;
           return `<div class="card" id="mail-${esc(m.id)}"><strong>${m.unread ? "New · " : ""}${esc(m.subject)}</strong><br><span class="muted">${esc(senderName(m.from))}${fmtMailDate(m.date) ? ` · ${esc(fmtMailDate(m.date))}` : ""}</span>${suggestUi ? `<br>${suggestUi}` : ""}${card}${replyUi}</div>`;
         }).join("") : `<p class="muted">${skippedMail.length ? "Everything unread is skipped for now. Skipped emails come back on their own after 12 hours." : "No unread email waiting. Once you read or reply to an email here, it leaves this list for good."}</p>`}
-        ${skippedMail.length ? `<h3>Skipped for now (${skippedMail.length})</h3><p class="muted">These come back on their own after 12 hours, or bring one back now.</p>${skippedMail.map((m) => `<div class="card" id="mail-${esc(m.id)}"><strong>${esc(m.subject)}</strong><br><span class="muted">${esc(senderName(m.from))}</span><br><form class="inline" method="post" action="/api/emails/unskip"><input type="hidden" name="mid" value="${esc(m.id)}"><button class="btn" type="submit">Unskip</button></form></div>`).join("")}` : ""}
+        ${skippedMail.length ? `<h3>Skipped for now (${skippedMail.length})</h3><p class="muted">These come back on their own after 12 hours, or bring one back now.</p>${skippedMail.map((m) => `<div class="card" id="mail-${esc(m.id)}"><strong>${esc(m.subject)}</strong><br><span class="muted">${esc(senderName(m.from))}</span><br><form class="inline" method="post" action="/api/emails/unskip" data-done="Brought back"><input type="hidden" name="mid" value="${esc(m.id)}"><button class="btn" type="submit">Unskip</button></form></div>`).join("")}` : ""}
         <script>
         document.querySelectorAll("[data-readform]").forEach(function (f) { f.addEventListener("submit", function () { var card = document.getElementById(f.getAttribute("data-readform")); if (card) card.style.display = "none"; }); });
         (function () { if (location.hash.length > 1) { var el = document.getElementById(location.hash.slice(1)); if (el) setTimeout(function () { el.scrollIntoView({ block: "start" }); el.style.outline = "3px solid #c9a227"; el.style.outlineOffset = "2px"; }, 60); } })();
@@ -2410,7 +2412,7 @@ const server = http.createServer(async (req, res) => {
         ${autoAdded.length ? `<h2>Added for you</h2>
         ${autoAdded.map((c) => `<div class="card"><strong>${esc(plain(c.title))}</strong><br><span class="muted">${esc(c.label)} · ${esc(c.note || "Added to your calendar.")}</span></div>`).join("")}` : ""}
         <h2>Add an event</h2>
-        <form method="post" action="/api/calendar/manual-add">
+        <form method="post" action="/api/calendar/manual-add" data-done="Event added">
           <input type="text" name="title" id="cal-title" placeholder="Event title, type it or tap Speak" required>
           <button class="btn" type="button" data-mic="cal-title">🎤 Speak</button>
           <span class="muted">Day</span>
@@ -2445,15 +2447,15 @@ const server = http.createServer(async (req, res) => {
           <div class="acts">
             ${c.phone ? `<a class="btn" href="sms:${esc(c.phone)}">Text</a>` : ""}
             <span data-folderwrap="${c.id}">${c.folder_url ? `<a class="btn" href="${esc(c.folder_url)}" target="_blank" rel="noopener">📁 Folder</a> <label class="btn">Add file<input type="file" data-fileinput="${c.id}" style="display:none"></label>` : `<form class="ifl" method="post" action="/api/contacts/folder" data-folderform="1"><input type="hidden" name="id" value="${c.id}"><button class="btn" type="submit">Create folder</button></form>`}</span>
-            ${c.is_new ? `<form class="ifl" method="post" action="/api/contacts/contacted"><input type="hidden" name="id" value="${c.id}"><button class="btn" type="submit">Mark contacted</button></form>` : ""}
-            ${c.is_new ? `<form class="ifl" method="post" action="/api/contacts/dismiss"><input type="hidden" name="id" value="${c.id}"><button class="btn" type="submit">Dismiss</button></form>` : ""}
+            ${c.is_new ? `<form class="ifl" method="post" action="/api/contacts/contacted" data-done="Marked contacted"><input type="hidden" name="id" value="${c.id}"><button class="btn" type="submit">Mark contacted</button></form>` : ""}
+            ${c.is_new ? `<form class="ifl" method="post" action="/api/contacts/dismiss" data-done="Dismissed"><input type="hidden" name="id" value="${c.id}"><button class="btn" type="submit">Dismiss</button></form>` : ""}
           </div>
-          ${c.is_new && c.email ? `<details><summary>Send the intro email</summary><form method="post" action="/api/contacts/intro"><input type="hidden" name="id" value="${c.id}"><textarea name="body" rows="6">${esc(defaultIntro(user, c))}</textarea><button class="btn primary" type="submit">Send intro email</button></form></details>` : ""}
+          ${c.is_new && c.email ? `<details><summary>Send the intro email</summary><form method="post" action="/api/contacts/intro" data-done="Intro email sent"><input type="hidden" name="id" value="${c.id}"><textarea name="body" rows="6">${esc(defaultIntro(user, c))}</textarea><button class="btn primary" type="submit">Send intro email</button></form></details>` : ""}
           ${c.is_new && !c.email ? `<p class="muted">No email on file, so no intro email. Call or text them, then tap Mark contacted.</p>` : ""}
-          <details><summary>Edit</summary><form method="post" action="/api/contacts/edit"><input type="hidden" name="id" value="${c.id}"><input type="text" name="name" value="${esc(c.name)}"><input type="tel" name="phone" value="${esc(c.phone)}" placeholder="Phone"><input type="email" name="email" value="${esc(c.email)}" placeholder="Email"><input type="text" name="source" value="${esc(c.source)}" placeholder="Where they came from"><input type="text" name="note" value="${esc(c.note)}" placeholder="What they asked about"><button class="btn primary" type="submit">Save changes</button></form></details>
+          <details><summary>Edit</summary><form method="post" action="/api/contacts/edit" data-done="Lead saved"><input type="hidden" name="id" value="${c.id}"><input type="text" name="name" value="${esc(c.name)}"><input type="tel" name="phone" value="${esc(c.phone)}" placeholder="Phone"><input type="email" name="email" value="${esc(c.email)}" placeholder="Email"><input type="text" name="source" value="${esc(c.source)}" placeholder="Where they came from"><input type="text" name="note" value="${esc(c.note)}" placeholder="What they asked about"><button class="btn primary" type="submit">Save changes</button></form></details>
           <div class="acts">
-            <form class="ifl" method="post" action="/api/contacts/stage"><input type="hidden" name="id" value="${c.id}"><select name="stage">${stageOptions(c)}</select> <button class="btn" type="submit">Set stage</button></form>
-            <form class="ifl" method="post" action="/api/contacts/delete" data-confirm2="1"><input type="hidden" name="id" value="${c.id}"><button class="btn" type="submit">Delete</button></form>
+            <form class="ifl" method="post" action="/api/contacts/stage" data-done="Stage saved"><input type="hidden" name="id" value="${c.id}"><select name="stage">${stageOptions(c)}</select> <button class="btn" type="submit">Set stage</button></form>
+            <form class="ifl" method="post" action="/api/contacts/delete" data-confirm2="1" data-done="Lead deleted"><input type="hidden" name="id" value="${c.id}"><button class="btn" type="submit">Delete</button></form>
           </div>
         </div>`;
         return sendApp(page("Leads", `
@@ -2466,7 +2468,7 @@ const server = http.createServer(async (req, res) => {
         ` : `
         ${newContacts.length ? `<h2>New leads (${newContacts.length})</h2>${newContacts.map(contactCard).join("")}` : ""}
         <details class="card"><summary class="btn primary" style="cursor:pointer; display:block; text-align:center">＋ Add a lead</summary>
-        <form method="post" action="/api/contacts/add" style="margin-top:12px">
+        <form method="post" action="/api/contacts/add" data-done="Lead added" style="margin-top:12px">
           <input type="text" name="name" placeholder="Name" required>
           <input type="tel" name="phone" placeholder="Phone (optional)">
           <input type="email" name="email" placeholder="Email (optional)">
@@ -2476,7 +2478,7 @@ const server = http.createServer(async (req, res) => {
         </form></details>
         <details><summary>Import contacts from a file (CSV or vCard)</summary>
           <p class="muted">Pick an export file and its contents fill the box, or paste the contents in. This is also how a FollowUpBoss export comes in. Duplicates by email or phone are skipped.</p>
-          <form method="post" action="/api/contacts/import">
+          <form method="post" action="/api/contacts/import" data-done="Import finished">
             <input type="file" id="imp-file" accept=".csv,.vcf,.txt">
             <textarea name="text" id="imp-text" rows="6" placeholder="File contents appear here"></textarea>
             <button class="btn primary" type="submit">Import</button>
@@ -2489,12 +2491,12 @@ const server = http.createServer(async (req, res) => {
         <div style="margin-top:10px">
         ${openSorted.map((f) => {
           const overdue = f.due && new Date(f.due).getTime() <= nowMs;
-          return `<div class="card"><form method="post" action="/api/followups/toggle"><input type="hidden" name="id" value="${f.id}"><label><input type="checkbox" onchange="this.form.submit()"> ${esc(f.text)}</label></form>${f.contact_id && contactName(f.contact_id) ? `<span class="muted">For ${esc(contactName(f.contact_id))}</span><br>` : ""}${f.due ? `<span class="muted">${overdue ? "<strong>Due now:</strong> " : "Due "}${esc(dueLabel(f))}</span>` : ""}${f.note ? `<br><span class="muted">${esc(f.note)}</span>` : ""}</div>`;
+          return `<div class="card"><form method="post" action="/api/followups/toggle" data-done="Follow-up updated"><input type="hidden" name="id" value="${f.id}"><label><input type="checkbox" onchange="this.form.submit()"> ${esc(f.text)}</label></form>${f.contact_id && contactName(f.contact_id) ? `<span class="muted">For ${esc(contactName(f.contact_id))}</span><br>` : ""}${f.due ? `<span class="muted">${overdue ? "<strong>Due now:</strong> " : "Due "}${esc(dueLabel(f))}</span>` : ""}${f.note ? `<br><span class="muted">${esc(f.note)}</span>` : ""}</div>`;
         }).join("")}
-        ${done.map((f) => `<form method="post" action="/api/followups/toggle"><input type="hidden" name="id" value="${f.id}"><label class="done"><input type="checkbox" checked onchange="this.form.submit()"> ${esc(f.text)}</label></form>`).join("")}
+        ${done.map((f) => `<form method="post" action="/api/followups/toggle" data-done="Follow-up updated"><input type="hidden" name="id" value="${f.id}"><label class="done"><input type="checkbox" checked onchange="this.form.submit()"> ${esc(f.text)}</label></form>`).join("")}
         </div>
         <h3>Add a follow-up</h3>
-        <form method="post" action="/api/followups">
+        <form method="post" action="/api/followups" data-done="Follow-up added">
           <span class="muted">Pick a lead</span>
           <select name="contact_id" required><option value="">Choose a lead</option>${allContacts.filter((c) => c.stage !== "purchased").map((c) => `<option value="${c.id}">${esc(c.name)}</option>`).join("")}</select>
           <input type="text" name="text" id="fu-text" placeholder="What to do, e.g. Call about the listing" required>
@@ -2587,7 +2589,7 @@ const server = http.createServer(async (req, res) => {
         ${head("Receipts")}
         <div class="card"><strong>$${monthTotal.toFixed(2)} this month</strong> · <span class="muted">$${yearTotal.toFixed(2)} this year</span><br><span class="muted">Snap a photo of a receipt and it is filed in your ${driveName}, in the Receipts folder inside your Agent Assistant folder, with the amount logged here for expense tracking and tax time.</span></div>
         ${filesConnected ? "" : `<div class="card"><strong>Connect an account to save receipt photos.</strong><br><span class="muted">The amounts you log still save here, but a receipt photo only files to your drive once Google or Microsoft is connected. Connect it once and every photo after that saves on its own.</span><br><a href="/app/connections">Go to Connections</a></div>`}
-        <div class="card"><form method="post" action="/api/receipts/add" enctype="multipart/form-data">
+        <div class="card"><form method="post" action="/api/receipts/add" data-done="Receipt saved" enctype="multipart/form-data">
           <label>Take a photo<input type="file" name="photo" accept="image/*" capture="environment"></label>
           <label>Or choose from your gallery<input type="file" name="photo" accept="image/*,.pdf"></label>
           <label>Amount $<input type="number" name="amount" step="0.01" min="0" inputmode="decimal" placeholder="0.00"></label>
@@ -2595,7 +2597,7 @@ const server = http.createServer(async (req, res) => {
           <label>What was it for?<input type="text" name="note" placeholder="Listing photos, gas, signs..."></label>
           <button class="btn primary" type="submit">Save receipt</button>
         </form></div>
-        ${receipts.length ? receipts.map((r) => `<div class="card"><strong>$${(Number(r.amount) || 0).toFixed(2)}</strong> <span class="muted">${esc(r.date || "")}</span>${r.note ? `<br>${esc(r.note)}` : ""}<br>${r.file_url ? `<a href="${esc(r.file_url)}" target="_blank" rel="noopener">View receipt</a> · ` : `<span class="muted">No photo saved</span> · `}<form class="inline" method="post" action="/api/receipts/delete" data-confirm2="1"><input type="hidden" name="rid" value="${esc(r.id)}"><button class="btn" type="submit">Delete</button></form></div>`).join("") : `<p class="muted">No receipts yet. Add your first one above.</p>`}
+        ${receipts.length ? receipts.map((r) => `<div class="card"><strong>$${(Number(r.amount) || 0).toFixed(2)}</strong> <span class="muted">${esc(r.date || "")}</span>${r.note ? `<br>${esc(r.note)}` : ""}<br>${r.file_url ? `<a href="${esc(r.file_url)}" target="_blank" rel="noopener">View receipt</a> · ` : `<span class="muted">No photo saved</span> · `}<form class="inline" method="post" action="/api/receipts/delete" data-confirm2="1" data-done="Receipt removed"><input type="hidden" name="rid" value="${esc(r.id)}"><button class="btn" type="submit">Delete</button></form></div>`).join("") : `<p class="muted">No receipts yet. Add your first one above.</p>`}
         ${CONFIRM2_JS}
       `));
       }
@@ -2714,7 +2716,7 @@ const server = http.createServer(async (req, res) => {
         const kindOf = (mt) => mt === "application/vnd.google-apps.folder" ? "Folder" : mt === "application/vnd.google-apps.document" ? "Google Doc" : mt === "application/vnd.google-apps.spreadsheet" ? "Google Sheet" : mt === "application/vnd.google-apps.presentation" ? "Google Slides" : mt === "application/pdf" ? "PDF" : (mt || "").startsWith("image/") ? "Image" : "File";
         const fmtDay = (iso) => (iso ? new Date(iso).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric", timeZone: DEFAULT_TZ }) : "");
         const deletable = new Set();
-        const fileCard = (f) => `<div class="card"><strong>${esc(f.name)}</strong><br><span class="muted">${esc(kindOf(f.mimeType))} · ${esc(fmtDay(f.modifiedTime))}</span><br><a href="${esc(f.webViewLink || "#")}" target="_blank" rel="noopener">Open</a>${f.mimeType === "application/vnd.google-apps.folder" && deletable.has(f.id) ? ` · <form class="inline" method="post" action="/api/files/folder-delete" data-confirm2="1"><input type="hidden" name="id" value="${esc(f.id)}"><button class="btn" type="submit">Delete folder</button></form>` : ""}</div>`;
+        const fileCard = (f) => `<div class="card"><strong>${esc(f.name)}</strong><br><span class="muted">${esc(kindOf(f.mimeType))} · ${esc(fmtDay(f.modifiedTime))}</span><br><a href="${esc(f.webViewLink || "#")}" target="_blank" rel="noopener">Open</a>${f.mimeType === "application/vnd.google-apps.folder" && deletable.has(f.id) ? ` · <form class="inline" method="post" action="/api/files/folder-delete" data-confirm2="1" data-done="Folder deleted"><input type="hidden" name="id" value="${esc(f.id)}"><button class="btn" type="submit">Delete folder</button></form>` : ""}</div>`;
         let body = "";
         if (prov !== "google" && prov !== "microsoft") {
           body = `<div class="card"><strong>No files account connected.</strong><br><span class="muted">Connect Google or Microsoft in Connections and the app keeps everything in one folder there.</span><br><a class="btn" href="/app/connections">Go to Connections</a></div>`;
@@ -2742,7 +2744,7 @@ const server = http.createServer(async (req, res) => {
             if (user.leads_folder_id) parentOpts.push({ id: user.leads_folder_id, label: "Inside Leads" });
             if (user.receipts_folder_id) parentOpts.push({ id: user.receipts_folder_id, label: "Inside Receipts" });
             for (const [items, sec] of [[rootKids, "Main folder"], [leadKids, "Leads"], [receiptKids, "Receipts"]]) for (const f of items) if (f.mimeType === "application/vnd.google-apps.folder") { if (!systemIds.has(f.id)) deletable.add(f.id); parentOpts.push({ id: f.id, label: sec + " / " + f.name }); }
-            var createForm = `<form method="post" action="/api/files/folder-create"><div class="card"><strong>New folder</strong><br><input type="text" name="name" placeholder="Folder name" maxlength="80" required><select name="parent">${parentOpts.map((o) => `<option value="${esc(o.id)}">${esc(o.label)}</option>`).join("")}</select><button class="btn primary" type="submit">Create folder</button><br><span class="muted">Folders can only be created and deleted inside your Agent Assistant folder.</span></div></form>`;
+            var createForm = `<form method="post" action="/api/files/folder-create" data-done="Folder created"><div class="card"><strong>New folder</strong><br><input type="text" name="name" placeholder="Folder name" maxlength="80" required><select name="parent">${parentOpts.map((o) => `<option value="${esc(o.id)}">${esc(o.label)}</option>`).join("")}</select><button class="btn primary" type="submit">Create folder</button><br><span class="muted">Folders can only be created and deleted inside your Agent Assistant folder.</span></div></form>`;
             const section = (title, items, empty) => `<h2>${title}</h2>` + (items.length ? items.map(fileCard).join("") : `<p class="muted">${empty}</p>`);
             body = `<div class="card"><strong>Your Agent Assistant folder</strong><br><span class="muted">Everything the app saves lives in this one folder in your ${driveName}. Lead folders and receipts go inside it. You can open it in ${driveName} anytime, outside the app too.</span>${user.app_folder_url ? `<br><a class="btn" href="${esc(user.app_folder_url)}" target="_blank" rel="noopener">Open the folder</a>` : ""}</div>`
               + (failed ? `<div class="card"><strong>Could not load your files.</strong><br><span class="muted">Give it a moment and refresh.</span></div>` : createForm + section("In the folder", rootKids, "Nothing saved at the top level yet.") + section("Leads", leadKids, "No lead folders yet. They appear here as leads are added.") + section("Receipts", receiptKids, "No receipt photos saved yet."));
@@ -2800,7 +2802,7 @@ const server = http.createServer(async (req, res) => {
             : `<a href="/app/connections">Connect Claude on the Connections page to get suggested replies and summaries</a>`;
           const card = !s ? "" : s.error
             ? `<div class="card"><strong>Suggested reply did not work.</strong><br><span class="muted">${esc(s.error)}</span></div>`
-            : `<div class="card">${s.action ? `<strong>Suggested move:</strong> ${esc(s.action)}<br>` : ""}<form method="post" action="/api/ai/send"><input type="hidden" name="mid" value="${esc(cur.id)}"><input type="hidden" name="back" value="flow"><textarea name="body" rows="7">${esc(s.draft)}</textarea><button class="btn primary" type="submit">Send reply and next</button></form><form class="inline" method="post" action="/api/ai/dismiss"><input type="hidden" name="mid" value="${esc(cur.id)}"><button class="btn" type="submit">Dismiss draft</button></form></div>`;
+            : `<div class="card">${s.action ? `<strong>Suggested move:</strong> ${esc(s.action)}<br>` : ""}<form method="post" action="/api/ai/send" data-done="Reply sent"><input type="hidden" name="mid" value="${esc(cur.id)}"><input type="hidden" name="back" value="flow"><textarea name="body" rows="7">${esc(s.draft)}</textarea><button class="btn primary" type="submit">Send reply and next</button></form><form class="inline" method="post" action="/api/ai/dismiss" data-done="Draft dismissed"><input type="hidden" name="mid" value="${esc(cur.id)}"><button class="btn" type="submit">Dismiss draft</button></form></div>`;
           inner = `
         <p class="muted">${queue.length === 1 ? "Last email in this pass" : `${queue.length} to go in this pass`} · ${unread.length} unread total</p>
         <div class="card"><strong>${esc(cur.subject)}</strong><br><span class="muted">${esc(senderName(cur.from))}${fmtMailDate(cur.date) ? ` · ${esc(fmtMailDate(cur.date))}` : ""}</span>
