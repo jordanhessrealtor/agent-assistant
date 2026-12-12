@@ -219,7 +219,7 @@ function page(title, body) {
   .tile .stlogo { font-size: 1.12rem; letter-spacing: -0.3px; }
   .back { text-decoration: none; font-size: 0.95rem; }
   ul { padding-left: 1.1em; } li { margin: 0.35em 0; }
-  input[type=email], input[type=text], input[type=url], input[type=password], input[type=datetime-local], input[type=date], input[type=time], input[type=tel], textarea, select { width: 100%; padding: 10px; border-radius: 8px; border: 1px solid #ddd3ba; background: #ffffff; color: #1c2430; box-sizing: border-box; font: inherit; margin: 4px 0; }
+  input[type=email], input[type=text], input[type=number], input[type=search], input[type=url], input[type=password], input[type=datetime-local], input[type=date], input[type=time], input[type=tel], textarea, select { width: 100%; padding: 10px; border-radius: 8px; border: 1px solid #ddd3ba; background: #ffffff; color: #1c2430; box-sizing: border-box; font: inherit; margin: 4px 0; }
   textarea { margin: 8px 0; }
   form.inline { display: flex; gap: 8px; } form.inline input { flex: 1; }
   label.flabel { display: block; margin: 10px 0 2px; font-weight: 600; }
@@ -736,6 +736,205 @@ async function oooPass(store, user, win, now) {
   user.ooo_replied[win.key] = [...replied];
 }
 
+
+// ---------- deals and money ----------
+function dealsOf(user) { if (!Array.isArray(user.deals)) user.deals = []; return user.deals; }
+function moneyFmt(n) { const v = Number(n) || 0; return "$" + v.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 }); }
+function flexPct(price) { if (price >= 300000) return 40; if (price >= 225000) return 35; if (price >= 150000) return 30; if (price >= 75000) return 25; return 15; }
+function userSplit(user) { const v = parseFloat(user.prefs && user.prefs.split_pct); return isFinite(v) && v >= 0 ? v : 26.5; }
+function userRate(user) { const v = parseFloat(user.prefs && user.prefs.commission_rate); return isFinite(v) && v >= 0 ? v : 2.4; }
+function dealMath(user, d) {
+  const price = Number(d.price) || 0;
+  const rate = d.rate === "" || d.rate == null ? userRate(user) : Number(d.rate) || 0;
+  const split = d.split === "" || d.split == null ? userSplit(user) : Number(d.split) || 0;
+  const gross = price * rate / 100;
+  const refPct = d.ref_mode === "flex" ? flexPct(price) : d.ref_mode === "custom" ? Number(d.ref_pct) || 0 : 0;
+  const refFee = gross * refPct / 100;
+  const flat = Number(d.flat_deductions) || 0;
+  const net = gross - refFee - flat;
+  const share = net * split / 100;
+  return { price, rate, split, gross, refPct, refFee, flat, net, share, tax: share * 0.30 };
+}
+const DEAL_MILESTONES = [["inspection_date", "Inspection deadline"], ["appraisal_date", "Appraisal"], ["clear_to_close_date", "Clear to close"], ["closing_date", "Closing"]];
+function dealDueSoon(user, days) {
+  const out = [];
+  const today = new Date().toLocaleDateString("en-CA", { timeZone: DEFAULT_TZ });
+  const limit = new Date(Date.now() + days * 86400000).toLocaleDateString("en-CA", { timeZone: DEFAULT_TZ });
+  for (const d of dealsOf(user)) {
+    if (d.status === "closed") continue;
+    for (const [key, label] of DEAL_MILESTONES) {
+      const date = d[key] || "";
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) continue;
+      if ((d.checklist_done || {})[key]) continue;
+      if (date <= limit) out.push({ deal: d, key, label, date, overdue: date < today });
+    }
+  }
+  return out.sort((a, b) => a.date.localeCompare(b.date));
+}
+function readDealForm(user, body, existing) {
+  const num = (n) => { const v = parseFloat(String(body.get(n) || "").replace(/[$,]/g, "")); return isFinite(v) ? v : 0; };
+  const date = (n) => { const v = (body.get(n) || "").trim(); return /^\d{4}-\d{2}-\d{2}$/.test(v) ? v : ""; };
+  const contactId = (body.get("contact_id") || "").trim();
+  const contact = contactsOf(user).find((c) => c.id === contactId);
+  return {
+    id: existing ? existing.id : crypto.randomUUID(),
+    contact_id: contact ? contact.id : "",
+    client_name: contact ? contact.name : (body.get("client_name") || "").trim(),
+    property: (body.get("property") || "").trim(),
+    price: num("price"),
+    rate: body.get("rate") === "" || body.get("rate") == null ? "" : num("rate"),
+    split: body.get("split") === "" || body.get("split") == null ? "" : num("split"),
+    ref_mode: ["none", "flex", "custom"].includes(body.get("ref_mode")) ? body.get("ref_mode") : "none",
+    ref_pct: num("ref_pct"),
+    flat_deductions: num("flat_deductions"),
+    status: body.get("status") === "closed" ? "closed" : "open",
+    inspection_date: date("inspection_date"),
+    appraisal_date: date("appraisal_date"),
+    clear_to_close_date: date("clear_to_close_date"),
+    closing_date: date("closing_date"),
+    checklist_done: existing ? (existing.checklist_done || {}) : {},
+    created_at: existing ? existing.created_at : new Date().toISOString(),
+  };
+}
+
+// ---------- showing day card ----------
+function showingInfo(user, ev) {
+  const summary = ev.summary || "";
+  const desc = ev.description || "";
+  const isShowing = /^showing:/i.test(summary) || desc.includes(DETAIL_MARKER) || /\b(lockbox|combination|access code)\b/i.test(desc);
+  if (!isShowing) return null;
+  const line = (re) => { const m = desc.match(re); return m ? m[1].trim() : ""; };
+  const address = ev.location || summary.replace(/^showing:\s*/i, "").replace(/\s*\([^)]*\)\s*$/, "").trim();
+  const buyer = line(/^Buyer:\s*(.+)$/m) || ((summary.match(/\(([^)]+)\)\s*$/) || [])[1] || "");
+  const lock = line(/^Lockbox:\s*(.+)$/m) || line(/^Access:\s*(.+)$/m);
+  const directions = line(/^Directions:\s*(.+)$/m);
+  const notes = line(/^Notes:\s*(.+)$/m);
+  const key = `${summary}|${ev.start?.dateTime || ev.start?.date || ""}`;
+  const savedAccess = (user.showing_access || {})[key] || "";
+  return { ev, address, buyer, lock: lock || savedAccess, hasSavedAccess: !!savedAccess, directions, notes, key };
+}
+function overlapPairs(events) {
+  const timed = events.filter((ev) => ev.start?.dateTime && ev.end?.dateTime)
+    .map((ev) => ({ ev, s: new Date(ev.start.dateTime).getTime(), e: new Date(ev.end.dateTime).getTime() }))
+    .filter((x) => isFinite(x.s) && isFinite(x.e) && x.e > x.s)
+    .sort((a, b) => a.s - b.s);
+  const out = [];
+  for (let i = 0; i < timed.length; i++) {
+    for (let j = i + 1; j < timed.length; j++) {
+      if (timed[j].s >= timed[i].e) break;
+      out.push([timed[i].ev, timed[j].ev]);
+    }
+  }
+  return out;
+}
+
+// ---------- automatic lead detection ----------
+// LEAD_PARSE_START
+function parseLeadAlert(input) {
+  const from = String(input.from || "");
+  const subject = String(input.subject || "");
+  const body = String(input.body || input.snippet || "");
+  const hay = `${from} ${subject}`.toLowerCase();
+  let source = "";
+  if (/zillow/.test(hay)) source = "Zillow";
+  else if (/realtor\.com/.test(hay)) source = "Realtor.com";
+  else if (/homes\.com/.test(hay)) source = "Homes.com";
+  else if (/follow\s*up\s*boss|followupboss/.test(hay)) source = "FollowUpBoss";
+  else return null;
+  const text = `${subject}\n${body}`;
+  const looksLead = /new lead|lead alert|new contact|inquiry|interested in|requested (a )?(tour|showing|info)|contact request|someone contacted|new inquiry/i.test(text)
+    || /\b(name|email|phone)\s*:/i.test(body);
+  if (!looksLead) return null;
+  const clean = (s) => String(s || "").replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim().replace(/[.,;]+$/, "");
+  const grab = (res) => { for (const re of res) { const m = text.match(re); if (m && clean(m[1])) return clean(m[1]); } return ""; };
+  let name = grab([
+    /(?:^|\n)\s*(?:lead\s+)?name\s*:\s*([A-Za-z][A-Za-z'’.-]+(?:[ \t]+[A-Za-z][A-Za-z'’.-]+){0,3})/i,
+    /(?:^|\n)\s*contact\s*:\s*([A-Za-z][A-Za-z'’.-]+(?:[ \t]+[A-Za-z][A-Za-z'’.-]+){0,3})/i,
+    /new lead[:\-]?\s+([A-Z][a-z'’.-]+(?:[ \t]+[A-Z][a-z'’.-]+){1,3})/,
+    /([A-Z][a-z'’.-]+(?:[ \t]+[A-Z][a-z'’.-]+){1,3})\s+(?:is interested|requested|contacted you|sent you)/,
+    /(?:from|by)\s+([A-Z][a-z'’.-]+(?:[ \t]+[A-Z][a-z'’.-]+){1,3})\b/,
+  ]);
+  name = name.replace(/[ \t]+(email|phone|cell|mobile|property|address|name|contact)$/i, "").trim();
+  if (/^(new|lead|zillow|realtor|homes|follow|the|your|a|an)$/i.test(name.split(" ")[0] || "")) name = "";
+  const emails = [...text.matchAll(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g)].map((m) => m[0].toLowerCase())
+    .filter((e) => !/(zillow|realtor\.com|homes\.com|followupboss|noreply|no-reply|donotreply|notifications?@|alerts?@)/.test(e));
+  const email = grab([/(?:^|\n)\s*email\s*:\s*([A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,})/i]).toLowerCase() || emails[0] || "";
+  const phone = grab([
+    /(?:^|\n)\s*(?:phone|cell|mobile|tel)\s*:\s*(\+?1?[\s.-]?\(?\d{3}\)?[\s.-]\d{3}[\s.-]\d{4})/i,
+    /\b(\(?\d{3}\)?[\s.-]\d{3}[\s.-]\d{4})\b/,
+  ]);
+  let property = grab([
+    /(?:^|\n)\s*(?:property|listing|address|home)\s*:\s*([^\n|]{4,90})/i,
+    /interested in\s+([^\n|.]{4,90})/i,
+    /\b(\d{2,6}\s+[A-Z0-9][A-Za-z0-9 .'-]*?\b(?:St|Street|Ave|Avenue|Rd|Road|Ln|Lane|Dr|Drive|Blvd|Hwy|Highway|Ct|Court|Trail|Way)\b[^\n|]{0,40})/,
+  ]);
+  property = property.replace(/\s+(on|via|through)\s+(zillow|realtor\.com|homes\.com|followupboss).*$/i, "").trim();
+  const hasContact = !!(email || phone);
+  const confident = !!(name && hasContact);
+  const evidence = [source + " alert", name ? "name: " + name : "no name found", email ? "email: " + email : "", phone ? "phone: " + phone : "", property ? "property: " + property : ""].filter(Boolean).join(" · ");
+  return { source, name, email, phone, property, confident, evidence };
+}
+// LEAD_PARSE_END
+async function detectLeadAlert(store, user, entry, fetchBody) {
+  user.lead_alert_seen = user.lead_alert_seen || {};
+  if (user.lead_alert_seen[entry.id]) return null;
+  const quick = parseLeadAlert({ from: entry.from, subject: entry.subject, snippet: entry.snippet });
+  if (!quick && !/(zillow|realtor\.com|homes\.com|followupboss)/i.test(`${entry.from} ${entry.subject}`)) return null;
+  const bodyText = await fetchBody(entry.id).catch(() => "");
+  const parsed = parseLeadAlert({ from: entry.from, subject: entry.subject, body: bodyText || entry.snippet });
+  user.lead_alert_seen[entry.id] = new Date().toISOString();
+  if (!parsed) return null;
+  if (parsed.confident) {
+    const added = addContact(user, { name: parsed.name, email: parsed.email, phone: parsed.phone, source: parsed.source === "FollowUpBoss" ? "Other" : parsed.source, note: parsed.property });
+    if (added.created) {
+      added.contact.stage_why = `Added automatically from a ${parsed.source} lead alert. ${parsed.evidence}`;
+      added.contact.detected_from = parsed.source;
+      return { kind: "created", contact: added.contact, parsed };
+    }
+    return { kind: "dupe", contact: added.contact, parsed };
+  }
+  user.lead_suggestions = user.lead_suggestions || [];
+  if (!user.lead_suggestions.some((s) => s.msg_id === entry.id)) {
+    user.lead_suggestions.push({ id: crypto.randomUUID(), msg_id: entry.id, status: "pending", created_at: new Date().toISOString(), from: entry.from, subject: entry.subject, ...parsed });
+  }
+  return { kind: "suggestion", parsed };
+}
+
+// ---------- backups ----------
+// Whole-store backup is encrypted (AES-256-GCM, key from BACKUP_PASSPHRASE)
+// and only leaves the server to a private destination Jordan configures:
+// BACKUP_WEBHOOK_URL (nightly POST) or the token-gated export endpoint
+// (BACKUP_TOKEN header). Nothing is written to the repo or Render disk.
+function encryptBackup(store) {
+  const pass = process.env.BACKUP_PASSPHRASE || "";
+  if (!pass) return null;
+  const salt = crypto.randomBytes(16);
+  const key = crypto.scryptSync(pass, salt, 32);
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv("aes-256-gcm", key, iv);
+  const data = Buffer.concat([cipher.update(JSON.stringify({ exported_at: new Date().toISOString(), store }), "utf8"), cipher.final()]);
+  return JSON.stringify({ app: "agent-assistant-backup", v: 1, salt: salt.toString("base64"), iv: iv.toString("base64"), tag: cipher.getAuthTag().toString("base64"), data: data.toString("base64") });
+}
+async function maybeNightlyBackup(store) {
+  const url = process.env.BACKUP_WEBHOOK_URL || "";
+  if (!url || !process.env.BACKUP_PASSPHRASE) return "not-configured";
+  const last = store.last_backup_at ? new Date(store.last_backup_at).getTime() : 0;
+  if (Date.now() - last < 20 * 3600 * 1000) return "not-due";
+  const blob = encryptBackup(store);
+  if (!blob) return "not-configured";
+  const r = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: blob, signal: AbortSignal.timeout(20000) });
+  if (!r.ok) throw new Error("backup webhook " + r.status);
+  store.last_backup_at = new Date().toISOString();
+  return "sent";
+}
+function myDataExport(user) {
+  const copy = JSON.parse(JSON.stringify(user));
+  delete copy.refresh_token; delete copy.access_token; delete copy.token_expiry;
+  delete copy.ms; delete copy.ai_key; delete copy.push_subs; delete copy.scan_cache;
+  return { exported_at: new Date().toISOString(), user: copy };
+}
+
+
 // Runs when the checker pings the app: refreshes each user's email scan,
 // then pushes anything newly due or newly detected to their devices.
 // Self-rate-limited and every push is recorded, so nothing sends twice.
@@ -743,33 +942,77 @@ async function runPushCheck(store) {
   const now = Date.now();
   if (store.last_push_check && now - new Date(store.last_push_check).getTime() < 10 * 60 * 1000) return "too soon";
   store.last_push_check = new Date(now).toISOString();
+  try { await maybeNightlyBackup(store); } catch (e) { console.error("nightly backup failed:", e.message); }
+  const FRESH_MS = 3 * 24 * 3600 * 1000;
   for (const user of Object.values(store.users || {})) {
     user.push_subs = user.push_subs || [];
     user.notified_followups = user.notified_followups || {};
     user.notified_candidates = user.notified_candidates || {};
+    user.notified_leads = user.notified_leads || {};
+    user.notified_emails = user.notified_emails || {};
     try { await emailEventCandidates(store, user); } catch {}
+    // Returns how many devices actually accepted the push. An item is only
+    // marked notified when this is above zero, so anything that comes due
+    // before notifications are turned on still buzzes once they are.
     const send = async (payload) => {
+      let delivered = 0;
       for (const sub of [...user.push_subs]) {
         const status = await webPushSend(store, sub, payload).catch(() => 0);
         if (status === 404 || status === 410) user.push_subs = user.push_subs.filter((s) => s.endpoint !== sub.endpoint);
+        else if (status >= 200 && status < 300) delivered++;
       }
+      return delivered;
     };
-    const hasSubs = user.push_subs.length > 0;
     const prefs = user.prefs || {};
-    const canPush = (kind) => hasSubs && prefs[kind] !== false;
+    const canPush = (kind) => user.push_subs.length > 0 && prefs[kind] !== false;
+    const stamp = () => new Date(now).toISOString();
+    for (const c of contactsOf(user)) {
+      if (!c.is_new || c.stage === "purchased" || user.notified_leads[c.id]) continue;
+      const created = c.created_at ? new Date(c.created_at).getTime() : now;
+      if (now - created > FRESH_MS) { user.notified_leads[c.id] = stamp(); continue; }
+      if (canPush("push_leads")) {
+        const delivered = await send({ title: "New lead", body: `${c.name}${c.source ? " · " + sourceInfo(c.source).label : ""}${c.note ? " · " + c.note : ""}`, url: "/app/leads" });
+        if (delivered > 0) user.notified_leads[c.id] = stamp();
+      }
+    }
     for (const f of user.followups || []) {
       if (f.done || !f.due || user.notified_followups[f.id]) continue;
-      if (new Date(f.due).getTime() <= now) {
-        if (canPush("push_followups")) await send({ title: "Follow-up due", body: f.text + (f.note ? ` · ${f.note}` : ""), url: "/app/leads" });
-        user.notified_followups[f.id] = new Date(now).toISOString();
+      const dueMs = new Date(f.due).getTime();
+      if (dueMs <= now) {
+        if (now - dueMs > FRESH_MS) { user.notified_followups[f.id] = stamp(); continue; }
+        if (canPush("push_followups")) {
+          const delivered = await send({ title: "Follow-up due", body: f.text + (f.note ? ` · ${f.note}` : ""), url: "/app/leads" });
+          if (delivered > 0) user.notified_followups[f.id] = stamp();
+        }
       }
     }
     for (const c of user.candidates || []) {
       if (user.notified_candidates[c.id]) continue;
       if (c.status === "pending") {
-        if (canPush("push_candidates")) await send({ title: "Email needs your answer", body: `${plain(c.title)} · ${c.label}`, url: "/app/emails" });
-        user.notified_candidates[c.id] = new Date(now).toISOString();
+        const detected = c.detected_at ? new Date(c.detected_at).getTime() : now;
+        if (now - detected > FRESH_MS) { user.notified_candidates[c.id] = stamp(); continue; }
+        if (canPush("push_candidates")) {
+          const delivered = await send({ title: "Email needs your answer", body: `${plain(c.title)} · ${c.label}`, url: "/app/emails" });
+          if (delivered > 0) user.notified_candidates[c.id] = stamp();
+        }
       }
+    }
+    if (canPush("push_emails")) {
+      try {
+        const unread = await mailUnread(store, user);
+        let sentCount = 0;
+        for (const m of unread) {
+          if (sentCount >= 5) break;
+          if (user.notified_emails[m.id]) continue;
+          if (AUTOMATED_FROM.test(m.from || "")) { user.notified_emails[m.id] = stamp(); continue; }
+          if ((user.flow_done || []).includes(m.id)) { user.notified_emails[m.id] = stamp(); continue; }
+          const arrived = m.date ? new Date(m.date).getTime() : now;
+          if (isFinite(arrived) && now - arrived > FRESH_MS) { user.notified_emails[m.id] = stamp(); continue; }
+          const sender = plain(m.from).split("<")[0].trim() || "someone";
+          const delivered = await send({ title: `New email from ${sender}`, body: plain(m.subject || "(no subject)"), url: "/app/emails" });
+          if (delivered > 0) { user.notified_emails[m.id] = stamp(); sentCount++; }
+        }
+      } catch {}
     }
     for (const id of [...(user.flow_done || [])]) {
       try { await mailMarkRead(store, user, id); user.flow_done = user.flow_done.filter((x) => x !== id); } catch {}
@@ -1095,6 +1338,15 @@ async function emailEventCandidates(store, user) {
     const m = { id: entry.id };
     const subject = entry.subject;
     const from = entry.from;
+    if (/(zillow|realtor\.com|homes\.com|followupboss)/i.test(`${from} ${subject}`)) {
+      const outcome = await detectLeadAlert(store, user, entry, fetchBody).catch(() => null);
+      if (outcome) {
+        user.candidates.push({ id: m.id, status: outcome.kind === "created" ? "lead_created" : outcome.kind === "suggestion" ? "lead_suggestion" : "lead_dupe", kind: "lead", detected_at: new Date().toISOString(), title: subject, from, date: "", time: "", label: outcome.parsed.evidence });
+        changed = true;
+        continue;
+      }
+      if ((user.lead_alert_seen || {})[m.id]) continue;
+    }
     if (/showingtime\.com/i.test(from)) {
       if (/^YOUR SHOWING CONFIRMED/i.test(subject)) {
         const bodyText = await fetchBody(m.id);
@@ -1852,6 +2104,16 @@ const server = http.createServer(async (req, res) => {
       return res.end(JSON.stringify({ result }));
     }
 
+    if (url.pathname === "/api/backup/export") {
+      const token = process.env.BACKUP_TOKEN || "";
+      if (!token || req.headers["x-backup-token"] !== token) { res.writeHead(404, { "Content-Type": "application/json" }); return res.end(JSON.stringify({ error: "not found" })); }
+      const blob = encryptBackup(store);
+      if (!blob) { res.writeHead(503, { "Content-Type": "application/json" }); return res.end(JSON.stringify({ error: "BACKUP_PASSPHRASE is not set" })); }
+      store.last_backup_at = new Date().toISOString(); saveStore(store);
+      res.writeHead(200, { "Content-Type": "application/json", "Content-Disposition": "attachment; filename=agent-assistant-backup.json" });
+      return res.end(blob);
+    }
+
     // everything below needs a signed-in user
     const session = readSession(req);
     const user = session ? store.users[session.email] : null;
@@ -1912,6 +2174,11 @@ const server = http.createServer(async (req, res) => {
       user.prefs = user.prefs || {};
       user.prefs.push_followups = !!body.get("push_followups");
       user.prefs.push_candidates = !!body.get("push_candidates");
+      user.prefs.push_leads = !!body.get("push_leads");
+      user.prefs.push_emails = !!body.get("push_emails");
+      user.prefs.overlap_warnings = !!body.get("overlap_warnings");
+      const splitV = parseFloat(body.get("split_pct")); if (isFinite(splitV) && splitV >= 0 && splitV <= 100) user.prefs.split_pct = splitV;
+      const rateV = parseFloat(body.get("commission_rate")); if (isFinite(rateV) && rateV >= 0 && rateV <= 100) user.prefs.commission_rate = rateV;
       user.prefs.ai_model = body.get("ai_model") === "smart" ? "smart" : "fast";
       user.prefs.intro_template = (body.get("intro_template") || "").trim();
       saveStore(store);
@@ -1941,6 +2208,66 @@ const server = http.createServer(async (req, res) => {
       };
       saveStore(store);
       return redirect(res, "/app/ooo");
+    }
+    if (url.pathname === "/api/backup/my-data") {
+      const blob = JSON.stringify(myDataExport(user), null, 2);
+      res.writeHead(200, { "Content-Type": "application/json", "Content-Disposition": "attachment; filename=agent-assistant-my-data.json" });
+      return res.end(blob);
+    }
+    if (url.pathname === "/api/deals/add" && req.method === "POST") {
+      const body = await readBody(req);
+      dealsOf(user).unshift(readDealForm(user, body, null));
+      saveStore(store);
+      return redirect(res, "/app/deals");
+    }
+    if (url.pathname === "/api/deals/update" && req.method === "POST") {
+      const body = await readBody(req);
+      const idx = dealsOf(user).findIndex((d) => d.id === body.get("id"));
+      if (idx >= 0) { user.deals[idx] = readDealForm(user, body, user.deals[idx]); saveStore(store); }
+      return redirect(res, "/app/deals");
+    }
+    if (url.pathname === "/api/deals/delete" && req.method === "POST") {
+      const body = await readBody(req);
+      user.deals = dealsOf(user).filter((d) => d.id !== body.get("id"));
+      saveStore(store);
+      return redirect(res, "/app/deals");
+    }
+    if (url.pathname === "/api/deals/checklist" && req.method === "POST") {
+      const body = await readBody(req);
+      const d = dealsOf(user).find((x) => x.id === body.get("id"));
+      const key = body.get("key") || "";
+      if (d && DEAL_MILESTONES.some(([k]) => k === key)) {
+        d.checklist_done = d.checklist_done || {};
+        d.checklist_done[key] = !d.checklist_done[key];
+        saveStore(store);
+      }
+      return redirect(res, body.get("back") === "home" ? "/app" : "/app/deals");
+    }
+    if (url.pathname === "/api/showing/access" && req.method === "POST") {
+      const body = await readBody(req);
+      const key = (body.get("key") || "").slice(0, 300);
+      const access = (body.get("access") || "").trim().slice(0, 200);
+      if (key) { user.showing_access = user.showing_access || {}; if (access) user.showing_access[key] = access; else delete user.showing_access[key]; saveStore(store); }
+      return redirect(res, "/app");
+    }
+    if (url.pathname === "/api/lead-suggestion/add" && req.method === "POST") {
+      const body = await readBody(req);
+      const sug = (user.lead_suggestions || []).find((x) => x.id === body.get("id"));
+      if (sug && sug.status === "pending") {
+        const name = (body.get("name") || sug.name || "").trim();
+        const added = addContact(user, { name, email: sug.email, phone: sug.phone, source: sug.source === "FollowUpBoss" ? "Other" : sug.source, note: sug.property });
+        if (added.created) added.contact.stage_why = `You confirmed this lead from a ${sug.source} alert. ${sug.evidence}`;
+        sug.status = "added";
+        saveStore(store);
+        if (added.created) { await ensureLeadFolder(store, user, added.contact); saveStore(store); }
+      }
+      return redirect(res, "/app/notifications");
+    }
+    if (url.pathname === "/api/lead-suggestion/dismiss" && req.method === "POST") {
+      const body = await readBody(req);
+      const sug = (user.lead_suggestions || []).find((x) => x.id === body.get("id"));
+      if (sug) { sug.status = "dismissed"; saveStore(store); }
+      return redirect(res, "/app/notifications");
     }
     if (url.pathname === "/api/contacts/add" && req.method === "POST") {
       const body = await readBody(req);
@@ -2091,7 +2418,7 @@ const server = http.createServer(async (req, res) => {
         if (stage === "purchased") queuePendingEmail(user, c, "review", "You marked them Past client, which means they closed.");
         saveStore(store);
       }
-      return redirect(res, "/app/leads" + (stage === "purchased" ? "?view=past" : ""));
+      return redirect(res, stage === "purchased" && c ? `/app/deals?add=1&contact=${encodeURIComponent(c.id)}` : "/app/leads");
     }
     if (url.pathname === "/api/pending-email/send" && req.method === "POST") {
       const body = await readBody(req);
@@ -2352,7 +2679,7 @@ const server = http.createServer(async (req, res) => {
       return redirect(res, "/app/flow");
     }
 
-    const appPaths = ["/app", "/app/emails", "/app/calendar", "/app/leads", "/app/calculator", "/app/receipts", "/app/connections", "/app/flow", "/app/files", "/app/settings", "/app/ooo", "/app/notifications"];
+    const appPaths = ["/app", "/app/emails", "/app/calendar", "/app/leads", "/app/calculator", "/app/receipts", "/app/connections", "/app/flow", "/app/files", "/app/settings", "/app/ooo", "/app/notifications", "/app/deals"];
     if (appPaths.includes(url.pathname)) {
       const tabbarFor = (p) => {
         const key = p === "/app" || p === "/app/notifications" ? "today" : p === "/app/emails" || p === "/app/flow" ? "emails" : p === "/app/calendar" ? "calendar" : p === "/app/leads" ? "leads" : "more";
@@ -2360,7 +2687,7 @@ const server = http.createServer(async (req, res) => {
         return `<nav class="tabbar">${tab("/app", "🏠", "Today", "today")}${tab("/app/emails", "📧", "Emails", "emails")}${tab("/app/calendar", "📅", "Calendar", "calendar")}${tab("/app/leads", "🎯", "Leads", "leads")}${tab("/app/settings", "⚙️", "More", "more")}</nav>`;
       };
       const sendApp = (html) => sendHtml(res, 200, html.replace("</body>", `${tabbarFor(url.pathname)}</body>`));
-      const needsData = url.pathname !== "/app/leads" && url.pathname !== "/app/connections" && url.pathname !== "/app/flow" && url.pathname !== "/app/files" && url.pathname !== "/app/settings" && url.pathname !== "/app/ooo" && url.pathname !== "/app/receipts";
+      const needsData = url.pathname !== "/app/leads" && url.pathname !== "/app/connections" && url.pathname !== "/app/flow" && url.pathname !== "/app/files" && url.pathname !== "/app/settings" && url.pathname !== "/app/ooo" && url.pathname !== "/app/receipts" && url.pathname !== "/app/deals";
       let events = [], emails = [], candidates = [], dataError = "";
       if (needsData) {
         try {
@@ -2422,6 +2749,12 @@ const server = http.createServer(async (req, res) => {
       for (const c of newLeadsList) {
         notes.push({ href: "/app/leads", title: `New lead: ${esc(c.name)}`, sub: `${esc(c.source ? sourceInfo(c.source).label : "New lead")}${c.note ? ` · ${esc(c.note)}` : ""}` });
       }
+      for (const sug of (user.lead_suggestions || []).filter((x) => x.status === "pending")) {
+        notes.push({ href: `/app/notifications#ls-${esc(sug.id)}`, title: `Possible new lead from ${esc(sug.source)}`, sub: esc(sug.evidence || sug.subject || "") });
+      }
+      for (const x of dealDueSoon(user, 7)) {
+        notes.push({ href: "/app/deals", title: `${x.overdue ? "Overdue: " : ""}${x.label} ${x.date}`, sub: `${x.deal.property || x.deal.client_name || "Deal"}` });
+      }
       for (const p of user.pending_emails || []) {
         notes.push({ href: `/app/notifications#pe-${esc(p.id)}`, title: p.kind === "welcome" ? `Send the welcome email to ${esc(p.name)}?` : `Ask ${esc(p.name)} for a review?`, sub: esc(p.why || (p.kind === "welcome" ? "They signed a representation contract." : "They closed.")), kind: "pending_email", pid: p.id });
       }
@@ -2450,6 +2783,17 @@ const server = http.createServer(async (req, res) => {
         const greeting = hourNow < 12 ? "Good morning" : hourNow < 18 ? "Good afternoon" : "Good evening";
         const firstName = esc((user.name || user.email || "there").split(" ")[0]);
         const nowMs2 = Date.now();
+        const showingsToday = events.map((ev) => showingInfo(user, ev)).filter(Boolean);
+        const showingCard = showingsToday.length ? `<h2>Today's showings</h2>` + showingsToday.map((sh) => {
+          const maps = `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(sh.address)}`;
+          return `<div class="card"><strong>${esc(fmtTime(sh.ev))} · ${esc(sh.address)}</strong>${sh.buyer ? `<br><span class="muted">Buyer: ${esc(sh.buyer)}</span>` : ""}${sh.lock ? `<br>🔑 Access: <strong>${esc(sh.lock)}</strong>` : `<br><span class="muted">No access info on file. ShowingTime confirmations add it on their own. If this showing was set up another way, paste the lockbox or access info here once and it will show on the card.</span><form method="post" action="/api/showing/access" data-done="Access info saved" style="display:flex;gap:8px;margin-top:6px"><input type="hidden" name="key" value="${esc(sh.key)}"><input type="text" name="access" placeholder="Lockbox combination, keypad, alarm..." style="flex:1"><button class="btn" type="submit">Save</button></form>`}${sh.directions ? `<br><span class="muted">${esc(sh.directions)}</span>` : ""}${sh.notes ? `<br><span class="muted">${esc(sh.notes)}</span>` : ""}<br><a class="btn" href="${maps}" target="_blank" rel="noopener" style="margin-top:8px">Directions</a></div>`;
+        }).join("") : "";
+        const overlaps = (user.prefs || {}).overlap_warnings !== false ? overlapPairs(events) : [];
+        const overlapCard = overlaps.length ? `<div class="card"><strong>⚠️ Overlapping events today</strong>${overlaps.map(([a, b]) => `<br><span class="muted">${esc(fmtTime(a))} ${esc(a.summary || "(no title)")} overlaps ${esc(fmtTime(b))} ${esc(b.summary || "(no title)")}</span>`).join("")}<br><span class="muted">You can turn these warnings off in Settings.</span></div>` : "";
+        const dealDue = dealDueSoon(user, 7);
+        const dealDueCard = dealDue.length ? `<h2>Deal deadlines</h2>` + dealDue.map((x) => `<div class="card"><strong>${x.overdue ? "⚠️ Overdue: " : ""}${esc(x.label)} · ${esc(x.date)}</strong><br><span class="muted">${esc(x.deal.property || x.deal.client_name || "Deal")}${x.deal.client_name && x.deal.property ? " · " + esc(x.deal.client_name) : ""}</span><form class="ifl" method="post" action="/api/deals/checklist" data-done="Marked done"><input type="hidden" name="id" value="${esc(x.deal.id)}"><input type="hidden" name="key" value="${esc(x.key)}"><input type="hidden" name="back" value="home"><button class="btn" type="submit" style="margin-left:8px">Done</button></form></div>`).join("") : "";
+        const openDeals = dealsOf(user).filter((d) => d.status !== "closed");
+        const expectedShare = openDeals.reduce((sum, d) => sum + dealMath(user, d).share, 0);
         const eventsLeft = events.filter((ev) => {
           const endIso = (ev.end && (ev.end.dateTime || ev.end.date)) || "";
           const startIso = (ev.start && (ev.start.dateTime || ev.start.date)) || "";
@@ -2466,6 +2810,9 @@ const server = http.createServer(async (req, res) => {
         ${errCard}
         ${notes.length ? `<div class="ghostwrap"><img class="ghostwave" id="ghost" src="/logo.webp" alt="Your assistant"><a class="banner" href="${notes[0].href}"><span class="btitle">${esc(notes[0].title)}</span><br><span class="muted">${esc(notes[0].sub)}</span>${notes.length > 1 ? `<br><span class="muted">+${notes.length - 1} more waiting</span>` : ""}</a></div><script>(function () { var g = document.getElementById("ghost"); if (!g) return; if (window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches) return; var moves = ["move-wave", "move-bounce", "move-tip"]; function play() { var m = moves[Math.floor(Math.random() * moves.length)]; g.classList.remove("move-wave", "move-bounce", "move-tip"); void g.offsetWidth; g.classList.add(m); setTimeout(play, 2600 + Math.random() * 3400); } setTimeout(play, 700); })();</script>` : `<div class="banner allclear"><span class="btitle">All caught up</span><br><span class="muted">Nothing needs you right now.</span></div>`}
         <p><a class="btn ${notes.length ? "primary" : ""}" href="/app/notifications">🔔 Notifications${notes.length ? ` · ${notes.length} waiting` : ""}</a></p>
+        ${showingCard}
+        ${overlapCard}
+        ${dealDueCard}
         <div class="tiles">
           <a class="tile" href="/app/emails">${badge(candidates.length)}<div class="tic">📧</div><div class="tname">Emails</div><div class="tsub">${candidates.length ? `${candidates.length} waiting on your answer` : "Invites and scheduling offers"}</div></a>
           <a class="tile" href="/app/calendar">${badge(eventsLeft.length)}<div class="tic">📅</div><div class="tname">Calendar</div><div class="tsub">${events.length === 0 ? "No events today" : eventsLeft.length ? `${eventsLeft.length} event${eventsLeft.length === 1 ? "" : "s"} left today` : "All done today"}</div></a>
@@ -2473,6 +2820,7 @@ const server = http.createServer(async (req, res) => {
           <a class="tile" href="/app/receipts"><div class="tic">🧾</div><div class="tname">Receipts</div><div class="tsub">Snap, save, track expenses</div></a>
           <a class="tile" href="/app/files"><div class="tic">📁</div><div class="tname">Files</div><div class="tsub">Your app folder in ${providerFor(user, "files") === "microsoft" ? "OneDrive" : "Google Drive"}</div></a>
           <a class="tile" href="/app/calculator"><div class="tic">🧮</div><div class="tname">Commission calculator</div><div class="tsub">Price, split, and tax in seconds</div></a>
+          <a class="tile" href="/app/deals">${badge(openDeals.length)}<div class="tic">💰</div><div class="tname">Deals and money</div><div class="tsub">${openDeals.length ? `${moneyFmt(expectedShare)} expected from ${openDeals.length} open deal${openDeals.length === 1 ? "" : "s"}` : "Track deals, splits, and tax set-aside"}</div></a>
           <a class="tile" href="/app/connections"><div class="tic">🔗</div><div class="tname">Connections</div><div class="tsub">${esc([googleConnected(user) ? "Google" : "", msConnected(user) ? "Microsoft" : ""].filter(Boolean).join(" and ") || "Nothing")} connected${user.ai_key ? " · AI too" : ""}</div></a>
           <a class="tile" href="https://agent.showingtime.com" target="_blank" rel="noopener"><div class="stlogo">Showing<span>Time</span></div><div class="tname">Schedule a showing</div><div class="tsub">Opens ShowingTime in a new tab</div></a>
           <a class="tile wide" href="sms:"><div class="tic">💬</div><div class="tname">Text messages</div><div class="tsub">Opens your messaging app</div></a>
@@ -2487,11 +2835,13 @@ const server = http.createServer(async (req, res) => {
           const draft = c ? (p.kind === "welcome" ? welcomeEmail(user, c) : reviewEmail(user, c)) : null;
           return `<div class="card" id="pe-${esc(p.id)}"><strong>${p.kind === "welcome" ? "Welcome email" : "Review ask"}: ${esc(p.name)}</strong><br><span class="muted">${esc(p.why || "")}</span>${draft ? `<br><span class="muted">To: ${esc(c.email || "no email on file")}</span><br><strong>${esc(draft.subject)}</strong><br>${esc(draft.body).replace(/\n/g, "<br>")}` : ""}<br>${c && c.email ? `<form class="inline" method="post" action="/api/pending-email/send" data-done="Email sent"><input type="hidden" name="id" value="${esc(p.id)}"><button class="btn primary" type="submit">Send it</button></form> ` : `<span class="muted">No email on file for them. Add one on the Leads page and this will be ready.</span> `}<form class="inline" method="post" action="/api/pending-email/skip" data-done="Skipped"><input type="hidden" name="id" value="${esc(p.id)}"><button class="btn" type="submit">Skip</button></form></div>`;
         }).join("");
+        const sugCards = (user.lead_suggestions || []).filter((x) => x.status === "pending").map((sug) => `<div class="card" id="ls-${esc(sug.id)}"><strong>Possible new lead from ${esc(sug.source)}</strong><br><span class="muted">The alert did not have enough to add them on its own, so nothing was created. Here is what it said: ${esc(sug.evidence || "")}</span><br><span class="muted">Subject: ${esc(sug.subject || "")}</span><form method="post" action="/api/lead-suggestion/add" data-done="Lead added" style="margin-top:8px"><input type="hidden" name="id" value="${esc(sug.id)}"><input type="text" name="name" value="${esc(sug.name || "")}" placeholder="Their name"><button class="btn primary" type="submit">Add as lead</button></form><form class="ifl" method="post" action="/api/lead-suggestion/dismiss" data-done="Dismissed"><input type="hidden" name="id" value="${esc(sug.id)}"><button class="btn" type="submit">Not a lead</button></form></div>`).join("");
         const restNotes = notes.filter((n) => n.kind !== "pending_email");
         return sendApp(page("Notifications", `
         ${head("Notifications")}
         ${errCard}
         ${pendCards}
+        ${sugCards}
         ${restNotes.length ? restNotes.map((n) => n.kind === "email" && n.view ? `<div class="note"><a href="${n.href}" style="text-decoration:none;color:inherit"><span class="ntitle">${esc(n.title)}</span><br><span class="muted">${esc(n.sub)}</span></a><br><a class="btn" href="${n.view}" target="_blank" rel="noopener" style="margin-top:8px">View</a></div>` : `<a class="note" href="${n.href}"><span class="ntitle">${esc(n.title)}</span><br><span class="muted">${esc(n.sub)}</span></a>`).join("") : (user.pending_emails || []).length ? "" : `<p class="muted">Nothing needs you right now.</p>`}
       `));
       }
@@ -2683,6 +3033,58 @@ const server = http.createServer(async (req, res) => {
       `));
       }
 
+      if (url.pathname === "/app/deals") {
+        const deals = dealsOf(user);
+        const open = deals.filter((d) => d.status !== "closed");
+        const closed = deals.filter((d) => d.status === "closed");
+        const sum = (list, f) => list.reduce((a, d) => a + f(dealMath(user, d)), 0);
+        const preContact = contactsOf(user).find((c) => c.id === url.searchParams.get("contact"));
+        const contactOptions = (sel) => `<option value="">No linked client</option>` + contactsOf(user).map((c) => `<option value="${esc(c.id)}"${sel === c.id ? " selected" : ""}>${esc(c.name)} (${esc(stageLabel(c.stage))})</option>`).join("");
+        const dealForm = (d, action, btn) => `<form method="post" action="${action}" data-done="Deal saved">
+          ${d ? `<input type="hidden" name="id" value="${esc(d.id)}">` : ""}
+          <label class="flabel">Client</label><select name="contact_id">${contactOptions(d ? d.contact_id : (preContact ? preContact.id : ""))}</select>
+          <label class="flabel">Property address</label><input type="text" name="property" value="${esc(d ? d.property : "")}" placeholder="123 Main St, Grand Rapids">
+          <label class="flabel">Sale price $</label><input type="number" name="price" inputmode="decimal" step="any" min="0" value="${d && d.price ? esc(d.price) : ""}" placeholder="300000">
+          <label class="flabel">Commission rate %</label><input type="number" name="rate" inputmode="decimal" step="any" min="0" value="${d && d.rate !== "" && d.rate != null ? esc(d.rate) : esc(userRate(user))}">
+          <label class="flabel">Your split %</label><input type="number" name="split" inputmode="decimal" step="any" min="0" value="${d && d.split !== "" && d.split != null ? esc(d.split) : esc(userSplit(user))}">
+          <label class="flabel">Referral fee</label><select name="ref_mode">
+            <option value="none"${!d || d.ref_mode === "none" ? " selected" : ""}>No referral fee</option>
+            <option value="flex"${d && d.ref_mode === "flex" ? " selected" : ""}>Zillow Flex (by price)</option>
+            <option value="custom"${d && d.ref_mode === "custom" ? " selected" : ""}>Custom %</option>
+          </select>
+          <label class="flabel">Custom referral %</label><input type="number" name="ref_pct" inputmode="decimal" step="any" min="0" value="${d && d.ref_pct ? esc(d.ref_pct) : "0"}">
+          <label class="flabel">Other flat deductions $</label><input type="number" name="flat_deductions" inputmode="decimal" step="any" min="0" value="${d && d.flat_deductions ? esc(d.flat_deductions) : "0"}">
+          <label class="flabel">Status</label><select name="status"><option value="open"${!d || d.status !== "closed" ? " selected" : ""}>Open, not closed yet</option><option value="closed"${d && d.status === "closed" ? " selected" : ""}>Closed</option></select>
+          <h3>Closing countdown</h3>
+          ${DEAL_MILESTONES.map(([k, label]) => `<label class="flabel">${label}</label><input type="date" name="${k}" value="${esc(d ? d[k] || "" : "")}">`).join("")}
+          <button class="btn primary" type="submit" style="margin-top:10px">${btn}</button>
+        </form>`;
+        const dealCard = (d) => {
+          const m = dealMath(user, d);
+          const rows = [["Gross commission (" + m.rate + "%)", m.gross], ...(m.refFee ? [["Referral fee (" + m.refPct + "%)", -m.refFee]] : []), ...(m.flat ? [["Flat deductions", -m.flat]] : []), ["After referral and deductions", m.net], ["Your share (" + m.split + "%)", m.share], ["Set aside for taxes (30%)", m.tax]];
+          const checklist = DEAL_MILESTONES.filter(([k]) => d[k]).map(([k, label]) => {
+            const doneIt = (d.checklist_done || {})[k];
+            return `<div class="row"><span class="${doneIt ? "done" : ""}">${doneIt ? "✅" : "⬜"} ${esc(label)} · ${esc(d[k])}</span><form class="ifl" method="post" action="/api/deals/checklist" data-done="${doneIt ? "Reopened" : "Marked done"}"><input type="hidden" name="id" value="${esc(d.id)}"><input type="hidden" name="key" value="${k}"><button class="btn" type="submit">${doneIt ? "Undo" : "Done"}</button></form></div>`;
+          }).join("");
+          return `<div class="card"><strong>${esc(d.property || d.client_name || "Deal")}</strong> <span class="muted">${d.status === "closed" ? "Closed" : "Open"}${d.client_name && d.property ? " · " + esc(d.client_name) : ""} · ${moneyFmt(m.price)}</span>
+          ${rows.map(([label, v], i) => `<div class="row" style="padding:3px 0;${label.startsWith("Your share") ? "font-weight:700;border-top:1px solid #eadfce;margin-top:4px;padding-top:8px" : ""}"><span>${esc(label)}</span><span>${v < 0 ? "-" : ""}${moneyFmt(Math.abs(v))}</span></div>`).join("")}
+          ${checklist ? `<h3>Closing countdown</h3>${checklist}` : ""}
+          <details><summary>Edit this deal</summary>${dealForm(d, "/api/deals/update", "Save changes")}</details>
+          <form class="ifl" method="post" action="/api/deals/delete" data-confirm2="1" data-done="Deal deleted"><input type="hidden" name="id" value="${esc(d.id)}"><button class="btn" type="submit">Delete deal</button></form>
+          </div>`;
+        };
+        return sendApp(page("Deals and money", `
+        ${head("Deals and money")}
+        ${preContact ? `<div class="card"><strong>${esc(preContact.name)} is a past client now. 🎉</strong><br><span class="muted">Add the deal below and the app tracks your expected commission and tax set-aside. The review ask is waiting in Notifications.</span></div>` : ""}
+        <div class="card"><strong>${moneyFmt(sum(open, (m) => m.share))} expected</strong> <span class="muted">from ${open.length} open deal${open.length === 1 ? "" : "s"} · set aside ${moneyFmt(sum(open, (m) => m.tax))} for taxes</span><br><span class="muted">${moneyFmt(sum(closed, (m) => m.share))} from ${closed.length} closed deal${closed.length === 1 ? "" : "s"}. Your split and rate defaults live in Settings.</span></div>
+        <details class="card"${url.searchParams.get("add") ? " open" : ""}><summary class="btn primary" style="cursor:pointer; display:block; text-align:center">＋ Add a deal</summary>
+        <div style="margin-top:12px">${dealForm(null, "/api/deals/add", "Add deal")}</div></details>
+        ${open.length ? `<h2>Open deals</h2>${open.map(dealCard).join("")}` : `<p class="muted">No open deals yet. Add one above, or mark a lead Past client and the app will offer to add their deal.</p>`}
+        ${closed.length ? `<h2>Closed deals</h2>${closed.map(dealCard).join("")}` : ""}
+        ${CONFIRM2_JS}
+      `));
+      }
+
       if (url.pathname === "/app/calculator") {
         return sendApp(page("Commission calculator", `
         ${head("Commission calculator")}
@@ -2691,7 +3093,7 @@ const server = http.createServer(async (req, res) => {
           <span class="muted">Sale price</span>
           <input type="number" id="cc-price" inputmode="decimal" placeholder="300000" min="0" step="any">
           <span class="muted">Commission rate %</span>
-          <input type="number" id="cc-rate" value="2.4" min="0" step="any">
+          <input type="number" id="cc-rate" value="${esc(userRate(user))}" min="0" step="any">
           <span class="muted">Referral fee</span>
           <select id="cc-refmode">
             <option value="none">No referral fee</option>
@@ -2701,7 +3103,7 @@ const server = http.createServer(async (req, res) => {
           <div id="cc-refwrap" style="display:none"><span class="muted">Referral %</span>
           <input type="number" id="cc-refpct" value="0" min="0" step="any"></div>
           <span class="muted">Your split %</span>
-          <input type="number" id="cc-split" value="26.5" min="0" step="any">
+          <input type="number" id="cc-split" value="${esc(userSplit(user))}" min="0" step="any">
         </div>
         <div class="card" id="cc-out"></div>
         <script>
@@ -2813,8 +3215,11 @@ const server = http.createServer(async (req, res) => {
         <h2>What buzzes you</h2>
         <form method="post" action="/api/settings/prefs">
           <div class="card">
+          <label><input type="checkbox" name="push_leads"${chk(prefs.push_leads)}> New leads, the moment one lands</label><br>
+          <label><input type="checkbox" name="push_emails"${chk(prefs.push_emails)}> New emails from real people</label><br>
           <label><input type="checkbox" name="push_followups"${chk(prefs.push_followups)}> Follow-up reminders, when a follow-up comes due</label><br>
-          <label><input type="checkbox" name="push_candidates"${chk(prefs.push_candidates)}> Emails that need your answer</label>
+          <label><input type="checkbox" name="push_candidates"${chk(prefs.push_candidates)}> Emails that need your answer</label><br>
+          <label><input type="checkbox" name="overlap_warnings"${chk(prefs.overlap_warnings)}> Warn me on the home screen when today's events overlap</label>
           </div>
           <h2>Suggested replies</h2>
           <div class="card">
@@ -2828,8 +3233,16 @@ const server = http.createServer(async (req, res) => {
           <textarea name="intro_template" rows="5" placeholder="Hi {first}, this is...">${esc(prefs.intro_template || DEFAULT_INTRO_TEMPLATE)}</textarea>
           <button class="btn" type="button" id="ai-intro-btn">Improve with AI</button> <span class="muted" id="ai-intro-status"></span>
           </div>
+          <h2>Your money defaults</h2>
+          <div class="card">
+          <span class="muted">Set these once. Every deal and the commission calculator start from them, and you can still change them on any single deal.</span>
+          <label class="flabel">Your split %</label><input type="number" name="split_pct" inputmode="decimal" step="any" min="0" max="100" value="${esc(userSplit(user))}">
+          <label class="flabel">Default commission rate %</label><input type="number" name="commission_rate" inputmode="decimal" step="any" min="0" max="100" value="${esc(userRate(user))}">
+          </div>
           <button class="btn primary" type="submit">Save settings</button>
         </form>
+        <h2>Your data backup</h2>
+        <div class="card"><span class="muted">Download a copy of your leads, deals, follow-ups, receipts log, and settings. Account tokens and keys are never included.</span><br><a class="btn" href="/api/backup/my-data" style="margin-top:8px">Download my data</a></div>
         <h2>Email signature</h2>
         <form method="post" action="/api/settings/signature" data-done="Signature saved">
         <div class="card">
