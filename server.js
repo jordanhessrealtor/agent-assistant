@@ -793,8 +793,192 @@ function readDealForm(user, body, existing) {
     clear_to_close_date: date("clear_to_close_date"),
     closing_date: date("closing_date"),
     checklist_done: existing ? (existing.checklist_done || {}) : {},
+    inspection_cal: existing ? (existing.inspection_cal || null) : null,
+    inspection_source: existing ? (existing.inspection_source || "") : "",
     created_at: existing ? existing.created_at : new Date().toISOString(),
   };
+}
+
+// ---------- inspection deadline calendar sync ----------
+// Jordan, Dec 16, 2026: an inspection deadline on a deal automatically lands
+// on the connected calendar as an all-day event. Default on, Settings toggle
+// prefs.inspection_calendar. The app only ever touches the event it created
+// (tracked on the deal as inspection_cal). Clearing the date, deleting the
+// deal, or marking it closed removes that event. Turning the toggle off
+// pauses future sync and leaves existing events alone.
+const INSPECTION_MARKER = "Inspection deadline added by Agent Assistant";
+function inspectionCalendarOn(user) { return !user.prefs || user.prefs.inspection_calendar !== false; }
+function inspectionTitle(deal) {
+  const where = (deal.property || "").trim() || "property to be named";
+  const who = (deal.client_name || "").trim();
+  return `Inspection Contingency Due: ${where}${who ? ` (${who})` : ""}`;
+}
+async function calDeleteFrom(store, user, provider, id) {
+  if (!id) return;
+  if (provider === "microsoft") return msDeleteCalendarEvent(store, user, id);
+  return deleteCalendarEvent(store, user, id);
+}
+async function syncInspectionDeadline(store, user, deal, opts = {}) {
+  const prev = deal.inspection_cal || null;
+  const setState = (state) => { deal.inspection_cal = state; return state; };
+  const removePrev = async () => {
+    if (prev && prev.event_id) await calDeleteFrom(store, user, prev.provider, prev.event_id).catch(() => {});
+  };
+  if (!inspectionCalendarOn(user)) {
+    return setState({ ...(prev || {}), status: "paused", note: "Calendar sync is off in Settings. Existing calendar events were left alone.", updated_at: new Date().toISOString() });
+  }
+  const date = deal.inspection_date || "";
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || deal.status === "closed") {
+    await removePrev();
+    return setState({ status: deal.status === "closed" && date ? "removed_closed" : "none", note: deal.status === "closed" && date ? "Deal is closed, so the app removed its inspection deadline event." : "", updated_at: new Date().toISOString() });
+  }
+  const provider = providerFor(user, "calendar");
+  if (!provider) {
+    return setState({ status: "no_calendar", date, note: "Connect Google or Microsoft on the Connections page and this deadline will be added to that calendar automatically.", updated_at: new Date().toISOString() });
+  }
+  const title = inspectionTitle(deal);
+  try {
+    if (prev && prev.event_id && prev.provider === provider && prev.date === date && prev.title === title && !opts.verify) {
+      return setState({ ...prev, status: "synced", note: `On your ${provider === "microsoft" ? "Outlook" : "Google"} calendar as an all-day event.`, updated_at: new Date().toISOString() });
+    }
+    // Duplicate guard: look at that day first. An exact title match is adopted
+    // instead of creating a second event.
+    const [y, mo, d] = date.split("-").map(Number);
+    const dayEvents = await calEventsOnDay(store, user, { year: y, month: mo - 1, day: d }).catch(() => null);
+    if (dayEvents) {
+      const existing = dayEvents.find((ev) => (ev.summary || "") === title && (ev.start?.date === date || String(ev.start?.dateTime || "").startsWith(date)));
+      if (existing) {
+        if (prev && prev.event_id && prev.event_id !== existing.id) await removePrev();
+        return setState({ event_id: existing.id, provider, date, title, status: "synced", note: `On your ${provider === "microsoft" ? "Outlook" : "Google"} calendar as an all-day event.`, updated_at: new Date().toISOString() });
+      }
+    }
+    if (prev && prev.event_id) await removePrev();
+    const created = await calAdd(store, user, {
+      title,
+      date,
+      location: (deal.property || "").trim(),
+      description: [
+        deal.client_name ? `Client: ${deal.client_name}` : "",
+        deal.property ? `Property: ${deal.property}` : "",
+        deal.inspection_source ? `Source: ${deal.inspection_source}` : "Source: inspection deadline entered on the deal in Agent Assistant.",
+        `${INSPECTION_MARKER}. Edit the date on the deal and this event moves with it.`,
+      ].filter(Boolean).join("\n"),
+    });
+    return setState({ event_id: created && created.id ? created.id : "", provider, date, title, status: "synced", note: `Added to your ${provider === "microsoft" ? "Outlook" : "Google"} calendar as an all-day event.`, updated_at: new Date().toISOString() });
+  } catch (e) {
+    return setState({ ...(prev || {}), status: "error", date, title, note: "Could not reach your calendar just now. The deadline is saved on the deal and the app will retry.", updated_at: new Date().toISOString() });
+  }
+}
+async function syncAllInspectionDeadlines(store, user, opts = {}) {
+  if (!inspectionCalendarOn(user)) return;
+  const today = new Date().toLocaleDateString("en-CA", { timeZone: DEFAULT_TZ });
+  for (const deal of dealsOf(user)) {
+    if (opts.verify && deal.inspection_date && deal.inspection_date < today && deal.inspection_cal && deal.inspection_cal.status === "synced") continue;
+    if (deal.inspection_date || (deal.inspection_cal && deal.inspection_cal.event_id)) {
+      await syncInspectionDeadline(store, user, deal, opts).catch(() => {});
+    }
+  }
+}
+function inspectionCalLine(deal) {
+  if (!deal.inspection_date) return "";
+  const st = deal.inspection_cal || {};
+  if (st.status === "synced") return `📅 Inspection deadline is on your calendar for ${deal.inspection_date}.`;
+  if (st.status === "no_calendar") return `📅 Inspection deadline ${deal.inspection_date} is saved. Connect a calendar and it will be added automatically.`;
+  if (st.status === "paused") return `📅 Inspection deadline ${deal.inspection_date} is saved. Calendar sync is off in Settings.`;
+  if (st.status === "error") return `📅 Inspection deadline ${deal.inspection_date} is saved. Calendar could not be reached, the app will retry.`;
+  return `📅 Inspection deadline ${deal.inspection_date} will be added to your connected calendar.`;
+}
+
+// INSPECTION_PARSE_START
+// Explicit inspection deadline detection. A generic inspection mention never
+// counts. Either the email states a deadline date outright, or it states a
+// final acceptance date plus an inspection period in days, which is simple
+// date math shown as evidence. Anything thinner is left alone.
+function parseInspectionDeadline(input) {
+  const subject = String(input.subject || "");
+  const body = String(input.body || input.snippet || "");
+  const text = `${subject}\n${body}`;
+  const MONTHS = { january:0, february:1, march:2, april:3, may:4, june:5, july:6, august:7, september:8, october:9, november:10, december:11, jan:0, feb:1, mar:2, apr:3, jun:5, jul:6, aug:7, sep:8, sept:8, oct:9, nov:10, dec:11 };
+  const iso = (y, m, d) => {
+    const dt = new Date(Date.UTC(y, m, d));
+    if (dt.getUTCFullYear() !== y || dt.getUTCMonth() !== m || dt.getUTCDate() !== d) return "";
+    return dt.toISOString().slice(0, 10);
+  };
+  const findDate = (chunk) => {
+    let m = chunk.match(/\b(\d{4})-(\d{1,2})-(\d{1,2})\b/);
+    if (m) return iso(+m[1], +m[2] - 1, +m[3]);
+    m = chunk.match(/\b(\d{1,2})\/(\d{1,2})\/(\d{4})\b/);
+    if (m) return iso(+m[3], +m[1] - 1, +m[2]);
+    m = chunk.match(/\b(January|February|March|April|May|June|July|August|September|October|November|December|Jan|Feb|Mar|Apr|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)\.?\s+(\d{1,2})(?:st|nd|rd|th)?,?\s+(\d{4})\b/i);
+    if (m) return iso(+m[3], MONTHS[m[1].toLowerCase()], +m[2]);
+    return "";
+  };
+  const sentences = text.split(/(?<=[.!?])\s+|\n+/).map((x) => x.trim()).filter(Boolean);
+  for (const sentence of sentences) {
+    if (!/inspection/i.test(sentence)) continue;
+    if (!/(deadline|contingency|due|expires?|expiring|ends?|by|before|no later than)/i.test(sentence)) continue;
+    if (/(scheduled|appointment|inspector will|inspection is on|inspection at)/i.test(sentence) && !/(deadline|contingency|due|expires?)/i.test(sentence)) continue;
+    const date = findDate(sentence);
+    if (date) return { date, evidence: sentence.replace(/\s+/g, " ").slice(0, 240), calculated: false };
+  }
+  const faSentence = sentences.find((x) => /final acceptance/i.test(x) && findDate(x));
+  const periodSentence = sentences.find((x) => /inspection/i.test(x) && /\b(\d{1,2})\s*(calendar\s*)?days?\b/i.test(x));
+  if (faSentence && periodSentence) {
+    const fa = findDate(faSentence);
+    const days = Number((periodSentence.match(/\b(\d{1,2})\s*(calendar\s*)?days?\b/i) || [])[1]);
+    if (fa && days > 0 && days <= 60) {
+      const dt = new Date(`${fa}T00:00:00Z`);
+      dt.setUTCDate(dt.getUTCDate() + days);
+      return { date: dt.toISOString().slice(0, 10), evidence: `Final acceptance ${fa} plus a ${days} day inspection period. ${periodSentence.replace(/\s+/g, " ").slice(0, 160)}`, calculated: true };
+    }
+  }
+  return null;
+}
+function inspectionDealMatches(user, input) {
+  const hay = `${input.subject || ""}\n${input.body || input.snippet || ""}`.toLowerCase();
+  const norm = (x) => String(x || "").toLowerCase().replace(/[^a-z0-9 ]/g, " ").replace(/\s+/g, " ").trim();
+  const hayN = norm(hay);
+  return dealsOf(user).filter((deal) => {
+    if (deal.status === "closed") return false;
+    const prop = norm(String(deal.property || "").split(",")[0]);
+    const street = prop.split(" ").slice(0, 5).join(" ");
+    const client = norm(deal.client_name);
+    const propHit = street.length >= 6 && /\d/.test(street) && hayN.includes(street);
+    const clientHit = client.length >= 5 && client.includes(" ") && hayN.includes(client);
+    return propHit || clientHit;
+  });
+}
+// INSPECTION_PARSE_END
+async function detectInspectionDeadline(store, user, entry, fetchBody) {
+  const quickText = `${entry.subject || ""} ${entry.snippet || ""}`;
+  if (!/inspection|final acceptance/i.test(quickText)) return null;
+  user.inspection_seen = user.inspection_seen || {};
+  if (user.inspection_seen[entry.id]) return null;
+  const bodyText = await fetchBody(entry.id).catch(() => "");
+  const parsed = parseInspectionDeadline({ subject: entry.subject, body: bodyText || entry.snippet });
+  user.inspection_seen[entry.id] = new Date().toISOString();
+  if (!parsed) return null;
+  const matches = inspectionDealMatches(user, { subject: entry.subject, body: bodyText || entry.snippet });
+  if (matches.length === 1 && (!matches[0].inspection_date || matches[0].inspection_date === parsed.date)) {
+    const deal = matches[0];
+    deal.inspection_date = parsed.date;
+    deal.inspection_source = `Email from ${entry.from || "unknown sender"}: ${parsed.evidence}`;
+    const state = await syncInspectionDeadline(store, user, deal);
+    return { kind: "auto", deal, parsed, state };
+  }
+  user.inspection_suggestions = user.inspection_suggestions || [];
+  if (!user.inspection_suggestions.some((x) => x.msg_id === entry.id)) {
+    user.inspection_suggestions.push({
+      id: crypto.randomUUID(), msg_id: entry.id, status: "pending", created_at: new Date().toISOString(),
+      from: entry.from || "", subject: entry.subject || "", date: parsed.date, evidence: parsed.evidence,
+      calculated: !!parsed.calculated,
+      why: matches.length > 1 ? "More than one open deal matches this email, so nothing was changed."
+        : matches.length === 1 ? "This deal already has a different inspection date, so nothing was overwritten."
+        : "No open deal clearly matches this email, so nothing was changed.",
+      deal_id: matches.length === 1 ? matches[0].id : "",
+    });
+  }
+  return { kind: "suggestion", parsed };
 }
 
 // ---------- showing day card ----------
@@ -951,6 +1135,7 @@ async function runPushCheck(store) {
     user.notified_leads = user.notified_leads || {};
     user.notified_emails = user.notified_emails || {};
     try { await emailEventCandidates(store, user); } catch {}
+    try { await syncAllInspectionDeadlines(store, user, { verify: true }); } catch {}
     // Returns how many devices actually accepted the push. An item is only
     // marked notified when this is above zero, so anything that comes due
     // before notifications are turned on still buzzes once they are.
@@ -1314,14 +1499,16 @@ async function emailEventCandidates(store, user) {
     const sel = "$select=id,from,subject,bodyPreview,receivedDateTime,hasAttachments";
     const recent = await graphReq(store, user, "GET", "https://graph.microsoft.com/v1.0/me/mailFolders/inbox/messages?$top=50&$orderby=" + encodeURIComponent("receivedDateTime desc") + "&" + sel + "&$filter=" + encodeURIComponent(`receivedDateTime ge ${since}`)).catch(() => ({ value: [] }));
     const stSearch = await graphReq(store, user, "GET", "https://graph.microsoft.com/v1.0/me/messages?$search=" + encodeURIComponent('"YOUR SHOWING CONFIRMED"') + "&$top=25&" + sel, null, { ConsistencyLevel: "eventual" }).catch(() => ({ value: [] }));
-    for (const m of [...(recent.value || []), ...(stSearch.value || [])]) {
+    const inspSearch = await graphReq(store, user, "GET", "https://graph.microsoft.com/v1.0/me/messages?$search=" + encodeURIComponent('"inspection deadline" OR "inspection contingency" OR "final acceptance"') + "&$top=25&" + sel, null, { ConsistencyLevel: "eventual" }).catch(() => ({ value: [] }));
+    for (const m of [...(recent.value || []), ...(stSearch.value || []), ...(inspSearch.value || [])]) {
       if (!known.has(m.id)) freshById.set(m.id, { id: m.id, from: msFrom(m), subject: m.subject || "", snippet: m.bodyPreview || "", hasIcs: !!m.hasAttachments });
     }
     fetchBody = async (id) => { const full = await msGetFullMessage(store, user, id).catch(() => null); return full ? full.body : ""; };
   } else {
     const list = await googleGet(store, user, "https://gmail.googleapis.com/gmail/v1/users/me/messages?maxResults=50&q=" + encodeURIComponent("newer_than:7d"));
     const stList = await googleGet(store, user, "https://gmail.googleapis.com/gmail/v1/users/me/messages?maxResults=25&q=" + encodeURIComponent('from:showingtime.com "YOUR SHOWING CONFIRMED" newer_than:7d')).catch(() => ({ messages: [] }));
-    const fresh = [...(list.messages || []), ...(stList.messages || [])].filter((m) => !known.has(m.id));
+    const inspList = await googleGet(store, user, "https://gmail.googleapis.com/gmail/v1/users/me/messages?maxResults=25&q=" + encodeURIComponent('("inspection deadline" OR "inspection contingency" OR "final acceptance") newer_than:7d')).catch(() => ({ messages: [] }));
+    const fresh = [...(list.messages || []), ...(stList.messages || []), ...(inspList.messages || [])].filter((m) => !known.has(m.id));
     const msgs = await Promise.all(fresh.map((m) =>
       googleGet(store, user, `https://gmail.googleapis.com/gmail/v1/users/me/messages/${m.id}?format=metadata&metadataHeaders=From&metadataHeaders=Subject`)
         .then((msg) => ({ id: m.id, msg }))
@@ -1371,6 +1558,31 @@ async function emailEventCandidates(store, user) {
         }
       }
       continue;
+    }
+    if (/inspection|final acceptance/i.test(`${subject} ${entry.snippet || ""}`)) {
+      const outcome = await detectInspectionDeadline(store, user, entry, fetchBody).catch(() => null);
+      if (outcome) {
+        user.candidates.push({
+          id: m.id,
+          status: outcome.kind === "auto" ? "auto_added" : "inspection_suggestion",
+          kind: "inspection_deadline",
+          detected_at: new Date().toISOString(),
+          title: outcome.kind === "auto" ? inspectionTitle(outcome.deal) : `Inspection deadline ${outcome.parsed.date} needs your OK`,
+          from,
+          date: outcome.parsed.date,
+          time: "",
+          label: outcome.parsed.evidence,
+          note: outcome.kind === "auto" ? (outcome.state && outcome.state.status === "synced" ? "Deadline found in email, matched to your deal, and added to your calendar." : "Deadline found in email and saved on your deal. " + ((outcome.state && outcome.state.note) || "")) : "See Notifications to confirm which deal this belongs to.",
+        });
+        changed = true;
+        continue;
+      }
+      if ((user.inspection_seen || {})[m.id] && /inspection/i.test(`${subject} ${entry.snippet || ""}`)) {
+        // Generic inspection mail with no explicit deadline: record and move on.
+        user.candidates.push({ id: m.id, status: "inspection_no_deadline", kind: "inspection_deadline", detected_at: new Date().toISOString(), title: subject, from, date: "", time: "", label: "No explicit inspection deadline found." });
+        changed = true;
+        continue;
+      }
     }
     const text = `${subject} ${entry.snippet || ""}`;
     const hasIcs = entry.hasIcs;
@@ -1711,9 +1923,10 @@ function parseContactsImport(text) {
 }
 
 async function addCalendarEvent(store, user, { title, date, time, endTime, location, description }) {
+  const nextDay = (() => { const d = new Date(`${date}T00:00:00Z`); d.setUTCDate(d.getUTCDate() + 1); return d.toISOString().slice(0, 10); })();
   const event = time
     ? { summary: title, start: { dateTime: `${date}T${time}:00`, timeZone: DEFAULT_TZ }, end: { dateTime: `${date}T${time}:00`, timeZone: DEFAULT_TZ } }
-    : { summary: title, start: { date }, end: { date } };
+    : { summary: title, start: { date }, end: { date: nextDay } };
   if (time) {
     if (endTime) {
       event.end.dateTime = `${date}T${endTime}:00`;
@@ -1946,6 +2159,7 @@ const server = http.createServer(async (req, res) => {
       }
       const existing = store.users[email] || {};
       store.users[email] = {
+        ...existing,
         email,
         name: info.name || existing.name || "",
         picture: info.picture || existing.picture || "",
@@ -2177,10 +2391,12 @@ const server = http.createServer(async (req, res) => {
       user.prefs.push_leads = !!body.get("push_leads");
       user.prefs.push_emails = !!body.get("push_emails");
       user.prefs.overlap_warnings = !!body.get("overlap_warnings");
+      user.prefs.inspection_calendar = !!body.get("inspection_calendar");
       const splitV = parseFloat(body.get("split_pct")); if (isFinite(splitV) && splitV >= 0 && splitV <= 100) user.prefs.split_pct = splitV;
       const rateV = parseFloat(body.get("commission_rate")); if (isFinite(rateV) && rateV >= 0 && rateV <= 100) user.prefs.commission_rate = rateV;
       user.prefs.ai_model = body.get("ai_model") === "smart" ? "smart" : "fast";
       user.prefs.intro_template = (body.get("intro_template") || "").trim();
+      if (user.prefs.inspection_calendar) await syncAllInspectionDeadlines(store, user, { verify: true }).catch(() => {});
       saveStore(store);
       return redirect(res, "/app/settings");
     }
@@ -2216,21 +2432,52 @@ const server = http.createServer(async (req, res) => {
     }
     if (url.pathname === "/api/deals/add" && req.method === "POST") {
       const body = await readBody(req);
-      dealsOf(user).unshift(readDealForm(user, body, null));
+      const deal = readDealForm(user, body, null);
+      dealsOf(user).unshift(deal);
+      const state = await syncInspectionDeadline(store, user, deal).catch(() => null);
       saveStore(store);
-      return redirect(res, "/app/deals");
+      return redirect(res, "/app/deals" + (deal.inspection_date ? `?inspection=${state && state.status ? state.status : "saved"}` : ""));
     }
     if (url.pathname === "/api/deals/update" && req.method === "POST") {
       const body = await readBody(req);
       const idx = dealsOf(user).findIndex((d) => d.id === body.get("id"));
-      if (idx >= 0) { user.deals[idx] = readDealForm(user, body, user.deals[idx]); saveStore(store); }
-      return redirect(res, "/app/deals");
+      let state = null;
+      if (idx >= 0) {
+        user.deals[idx] = readDealForm(user, body, user.deals[idx]);
+        state = await syncInspectionDeadline(store, user, user.deals[idx]).catch(() => null);
+        saveStore(store);
+      }
+      const deal = idx >= 0 ? user.deals[idx] : null;
+      return redirect(res, "/app/deals" + (deal && deal.inspection_date ? `?inspection=${state && state.status ? state.status : "saved"}` : ""));
     }
     if (url.pathname === "/api/deals/delete" && req.method === "POST") {
       const body = await readBody(req);
+      const doomed = dealsOf(user).find((d) => d.id === body.get("id"));
+      if (doomed && doomed.inspection_cal && doomed.inspection_cal.event_id) {
+        await calDeleteFrom(store, user, doomed.inspection_cal.provider, doomed.inspection_cal.event_id).catch(() => {});
+      }
       user.deals = dealsOf(user).filter((d) => d.id !== body.get("id"));
       saveStore(store);
       return redirect(res, "/app/deals");
+    }
+    if (url.pathname === "/api/inspection-suggestion/add" && req.method === "POST") {
+      const body = await readBody(req);
+      const sug = (user.inspection_suggestions || []).find((x) => x.id === body.get("id"));
+      const deal = dealsOf(user).find((d) => d.id === body.get("deal_id"));
+      if (sug && sug.status === "pending" && deal) {
+        deal.inspection_date = sug.date;
+        deal.inspection_source = `Email from ${sug.from || "unknown sender"}, confirmed by you: ${sug.evidence}`;
+        await syncInspectionDeadline(store, user, deal).catch(() => {});
+        sug.status = "added";
+        saveStore(store);
+      }
+      return redirect(res, "/app/notifications");
+    }
+    if (url.pathname === "/api/inspection-suggestion/dismiss" && req.method === "POST") {
+      const body = await readBody(req);
+      const sug = (user.inspection_suggestions || []).find((x) => x.id === body.get("id"));
+      if (sug) { sug.status = "dismissed"; saveStore(store); }
+      return redirect(res, "/app/notifications");
     }
     if (url.pathname === "/api/deals/checklist" && req.method === "POST") {
       const body = await readBody(req);
@@ -2752,6 +2999,9 @@ const server = http.createServer(async (req, res) => {
       for (const sug of (user.lead_suggestions || []).filter((x) => x.status === "pending")) {
         notes.push({ href: `/app/notifications#ls-${esc(sug.id)}`, title: `Possible new lead from ${esc(sug.source)}`, sub: esc(sug.evidence || sug.subject || "") });
       }
+      for (const sug of (user.inspection_suggestions || []).filter((x) => x.status === "pending")) {
+        notes.push({ href: `/app/notifications#insp-${esc(sug.id)}`, title: `Inspection deadline ${esc(sug.date)} found in email`, sub: esc(sug.why || sug.evidence || "") });
+      }
       for (const x of dealDueSoon(user, 7)) {
         notes.push({ href: "/app/deals", title: `${x.overdue ? "Overdue: " : ""}${x.label} ${x.date}`, sub: `${x.deal.property || x.deal.client_name || "Deal"}` });
       }
@@ -2835,12 +3085,18 @@ const server = http.createServer(async (req, res) => {
           const draft = c ? (p.kind === "welcome" ? welcomeEmail(user, c) : reviewEmail(user, c)) : null;
           return `<div class="card" id="pe-${esc(p.id)}"><strong>${p.kind === "welcome" ? "Welcome email" : "Review ask"}: ${esc(p.name)}</strong><br><span class="muted">${esc(p.why || "")}</span>${draft ? `<br><span class="muted">To: ${esc(c.email || "no email on file")}</span><br><strong>${esc(draft.subject)}</strong><br>${esc(draft.body).replace(/\n/g, "<br>")}` : ""}<br>${c && c.email ? `<form class="inline" method="post" action="/api/pending-email/send" data-done="Email sent"><input type="hidden" name="id" value="${esc(p.id)}"><button class="btn primary" type="submit">Send it</button></form> ` : `<span class="muted">No email on file for them. Add one on the Leads page and this will be ready.</span> `}<form class="inline" method="post" action="/api/pending-email/skip" data-done="Skipped"><input type="hidden" name="id" value="${esc(p.id)}"><button class="btn" type="submit">Skip</button></form></div>`;
         }).join("");
+        const inspCards = (user.inspection_suggestions || []).filter((x) => x.status === "pending").map((sug) => {
+          const openDeals = dealsOf(user).filter((d) => d.status !== "closed");
+          const options = openDeals.map((d) => `<option value="${esc(d.id)}"${sug.deal_id === d.id ? " selected" : ""}>${esc(d.property || d.client_name || "Deal")}${d.client_name && d.property ? " · " + esc(d.client_name) : ""}${d.inspection_date ? ` (now ${esc(d.inspection_date)})` : ""}</option>`).join("");
+          return `<div class="card" id="insp-${esc(sug.id)}"><strong>Inspection deadline found: ${esc(sug.date)}</strong><br><span class="muted">${esc(sug.why || "")}</span><br><span class="muted">Evidence: ${esc(sug.evidence || "")}</span><br><span class="muted">From: ${esc(sug.from || "")} · Subject: ${esc(sug.subject || "")}</span>${openDeals.length ? `<form method="post" action="/api/inspection-suggestion/add" data-done="Inspection deadline added to calendar" style="margin-top:8px"><input type="hidden" name="id" value="${esc(sug.id)}"><label class="flabel">Which deal is this for?</label><select name="deal_id">${options}</select><button class="btn primary" type="submit" style="margin-top:8px">Add deadline and calendar event</button></form>` : `<p class="muted">Add the deal first, then come back here.</p><a class="btn primary" href="/app/deals?add=1">Add a deal</a>`}<form class="ifl" method="post" action="/api/inspection-suggestion/dismiss" data-done="Dismissed"><input type="hidden" name="id" value="${esc(sug.id)}"><button class="btn" type="submit">Not a deadline</button></form></div>`;
+        }).join("");
         const sugCards = (user.lead_suggestions || []).filter((x) => x.status === "pending").map((sug) => `<div class="card" id="ls-${esc(sug.id)}"><strong>Possible new lead from ${esc(sug.source)}</strong><br><span class="muted">The alert did not have enough to add them on its own, so nothing was created. Here is what it said: ${esc(sug.evidence || "")}</span><br><span class="muted">Subject: ${esc(sug.subject || "")}</span><form method="post" action="/api/lead-suggestion/add" data-done="Lead added" style="margin-top:8px"><input type="hidden" name="id" value="${esc(sug.id)}"><input type="text" name="name" value="${esc(sug.name || "")}" placeholder="Their name"><button class="btn primary" type="submit">Add as lead</button></form><form class="ifl" method="post" action="/api/lead-suggestion/dismiss" data-done="Dismissed"><input type="hidden" name="id" value="${esc(sug.id)}"><button class="btn" type="submit">Not a lead</button></form></div>`).join("");
         const restNotes = notes.filter((n) => n.kind !== "pending_email");
         return sendApp(page("Notifications", `
         ${head("Notifications")}
         ${errCard}
         ${pendCards}
+        ${inspCards}
         ${sugCards}
         ${restNotes.length ? restNotes.map((n) => n.kind === "email" && n.view ? `<div class="note"><a href="${n.href}" style="text-decoration:none;color:inherit"><span class="ntitle">${esc(n.title)}</span><br><span class="muted">${esc(n.sub)}</span></a><br><a class="btn" href="${n.view}" target="_blank" rel="noopener" style="margin-top:8px">View</a></div>` : `<a class="note" href="${n.href}"><span class="ntitle">${esc(n.title)}</span><br><span class="muted">${esc(n.sub)}</span></a>`).join("") : (user.pending_emails || []).length ? "" : `<p class="muted">Nothing needs you right now.</p>`}
       `));
@@ -3056,6 +3312,7 @@ const server = http.createServer(async (req, res) => {
           <label class="flabel">Other flat deductions $</label><input type="number" name="flat_deductions" inputmode="decimal" step="any" min="0" value="${d && d.flat_deductions ? esc(d.flat_deductions) : "0"}">
           <label class="flabel">Status</label><select name="status"><option value="open"${!d || d.status !== "closed" ? " selected" : ""}>Open, not closed yet</option><option value="closed"${d && d.status === "closed" ? " selected" : ""}>Closed</option></select>
           <h3>Closing countdown</h3>
+          <p class="muted">Set an inspection deadline and it is added to your connected calendar automatically as an all-day event. Change the date here and the calendar event moves. Clear it and the event is removed.</p>
           ${DEAL_MILESTONES.map(([k, label]) => `<label class="flabel">${label}</label><input type="date" name="${k}" value="${esc(d ? d[k] || "" : "")}">`).join("")}
           <button class="btn primary" type="submit" style="margin-top:10px">${btn}</button>
         </form>`;
@@ -3069,12 +3326,14 @@ const server = http.createServer(async (req, res) => {
           return `<div class="card"><strong>${esc(d.property || d.client_name || "Deal")}</strong> <span class="muted">${d.status === "closed" ? "Closed" : "Open"}${d.client_name && d.property ? " · " + esc(d.client_name) : ""} · ${moneyFmt(m.price)}</span>
           ${rows.map(([label, v], i) => `<div class="row" style="padding:3px 0;${label.startsWith("Your share") ? "font-weight:700;border-top:1px solid #eadfce;margin-top:4px;padding-top:8px" : ""}"><span>${esc(label)}</span><span>${v < 0 ? "-" : ""}${moneyFmt(Math.abs(v))}</span></div>`).join("")}
           ${checklist ? `<h3>Closing countdown</h3>${checklist}` : ""}
+          ${inspectionCalLine(d) ? `<p class="muted">${esc(inspectionCalLine(d))}</p>` : ""}
           <details><summary>Edit this deal</summary>${dealForm(d, "/api/deals/update", "Save changes")}</details>
           <form class="ifl" method="post" action="/api/deals/delete" data-confirm2="1" data-done="Deal deleted"><input type="hidden" name="id" value="${esc(d.id)}"><button class="btn" type="submit">Delete deal</button></form>
           </div>`;
         };
         return sendApp(page("Deals and money", `
         ${head("Deals and money")}
+        ${url.searchParams.get("inspection") ? `<div class="card"><strong>${url.searchParams.get("inspection") === "synced" ? "📅 Inspection deadline added to your calendar." : url.searchParams.get("inspection") === "no_calendar" ? "Inspection deadline saved. Connect Google or Microsoft on Connections and it will be added to that calendar automatically." : url.searchParams.get("inspection") === "paused" ? "Inspection deadline saved. Calendar sync is off in Settings." : url.searchParams.get("inspection") === "error" ? "Inspection deadline saved. Your calendar could not be reached, the app will retry." : "Inspection deadline saved."}</strong></div>` : ""}
         ${preContact ? `<div class="card"><strong>${esc(preContact.name)} is a past client now. 🎉</strong><br><span class="muted">Add the deal below and the app tracks your expected commission and tax set-aside. The review ask is waiting in Notifications.</span></div>` : ""}
         <div class="card"><strong>${moneyFmt(sum(open, (m) => m.share))} expected</strong> <span class="muted">from ${open.length} open deal${open.length === 1 ? "" : "s"} · set aside ${moneyFmt(sum(open, (m) => m.tax))} for taxes</span><br><span class="muted">${moneyFmt(sum(closed, (m) => m.share))} from ${closed.length} closed deal${closed.length === 1 ? "" : "s"}. Your split and rate defaults live in Settings.</span></div>
         <details class="card"${url.searchParams.get("add") ? " open" : ""}><summary class="btn primary" style="cursor:pointer; display:block; text-align:center">＋ Add a deal</summary>
@@ -3220,6 +3479,11 @@ const server = http.createServer(async (req, res) => {
           <label><input type="checkbox" name="push_followups"${chk(prefs.push_followups)}> Follow-up reminders, when a follow-up comes due</label><br>
           <label><input type="checkbox" name="push_candidates"${chk(prefs.push_candidates)}> Emails that need your answer</label><br>
           <label><input type="checkbox" name="overlap_warnings"${chk(prefs.overlap_warnings)}> Warn me on the home screen when today's events overlap</label>
+          </div>
+          <h2>Inspection deadlines</h2>
+          <div class="card">
+          <label><input type="checkbox" name="inspection_calendar"${chk(prefs.inspection_calendar)}> Add inspection deadlines to my calendar automatically</label><br>
+          <span class="muted">When a deal has an inspection deadline, or an email clearly states one for a deal, the app adds an all-day "Inspection Contingency Due" event to your connected Google or Outlook calendar and keeps it in sync. Turning this off pauses new sync and leaves existing events alone.</span>
           </div>
           <h2>Suggested replies</h2>
           <div class="card">
