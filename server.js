@@ -1243,6 +1243,7 @@ async function runPushCheck(store) {
     user.notified_leads = user.notified_leads || {};
     user.notified_emails = user.notified_emails || {};
     try { await emailEventCandidates(store, user); } catch {}
+    try { runClientInfoCheck(user, now); } catch {}
     try { await syncAllInspectionDeadlines(store, user, { verify: true }); } catch {}
     // Returns how many devices actually accepted the push. An item is only
     // marked notified when this is above zero, so anything that comes due
@@ -1795,6 +1796,184 @@ function addContact(user, fields) {
   contactsOf(user).push(c);
   return { contact: c, created: true };
 }
+
+// ---------- daily client info cross-check ----------
+// Once a day the app cross-checks every client against itself and the
+// evidence already in the app (lead alerts, suggestions, recent email
+// senders). It only flags. It never changes a client's name, email, or
+// phone on its own: fixes happen when the agent taps Fix it in
+// Notifications. The one automatic cleanup is the description line
+// (stage_why) after the agent edits a client, so stale evidence details
+// from an old alert do not stay on the card.
+function clientCheckOn(user) { return !user.prefs || user.prefs.client_info_check !== false; }
+function contactNameKey(name) { return String(name || "").toLowerCase().replace(/[^a-z ]/g, " ").replace(/\s+/g, " ").trim(); }
+function emailNameMismatch(name, email) {
+  const parts = contactNameKey(name).split(" ").filter((w) => w.length >= 3);
+  const local = normEmail(email).split("@")[0].replace(/[^a-z]/g, "");
+  return parts.length >= 2 && local.length >= 10 && !parts.some((w) => local.includes(w));
+}
+function textEmails(text) {
+  return [...new Set([...String(text || "").matchAll(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g)].map((m) => m[0].toLowerCase()))]
+    .filter((e) => !/(zillow|realtor\.com|homes\.com|followupboss|noreply|no-reply|donotreply|notifications?@|alerts?@)/.test(e));
+}
+function textPhones(text) {
+  const found = [...String(text || "").matchAll(/(?:\+?1[\s.-]?)?(?:\(\d{3}\)|\d{3}\)?)[\s.-]\d{3}[\s.-]\d{4}\b/g)]
+    .map((m) => ({ raw: m[0], norm: normPhone(m[0]) })).filter((p) => p.norm.length === 10);
+  return [...new Map(found.map((p) => [p.norm, p])).values()];
+}
+function cleanContactDescription(contact, text) {
+  let out = String(text || "");
+  if (!out) return out;
+  out = out.replace(/(\bname\s*:\s*)[^·\n]+/gi, (m, label) => label + contact.name + " ");
+  for (const stale of textEmails(out).filter((e) => e !== normEmail(contact.email))) {
+    const escRe = stale.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    out = contact.email
+      ? out.replace(new RegExp(escRe, "gi"), contact.email)
+      : out.replace(new RegExp(`\\s*·?\\s*email\\s*:\\s*${escRe}\\s*·?`, "gi"), " · ").replace(new RegExp(escRe, "gi"), "");
+  }
+  for (const stale of textPhones(out).filter((p) => p.norm !== normPhone(contact.phone))) {
+    const escRe = stale.raw.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    out = contact.phone
+      ? out.split(stale.raw).join(contact.phone)
+      : out.replace(new RegExp(`\\s*·?\\s*(?:phone|cell|mobile)\\s*:\\s*${escRe}\\s*·?`, "gi"), " · ").split(stale.raw).join("");
+  }
+  return out.replace(/\s*·\s*·\s*/g, " · ").replace(/^\s*·\s*/, "").replace(/\s*·\s*$/, "").replace(/[ \t]{2,}/g, " ").trim();
+}
+function cleanStageWhy(contact) {
+  if (contact && contact.stage_why) contact.stage_why = cleanContactDescription(contact, contact.stage_why);
+}
+function clientCheckIssues(user) {
+  const contacts = contactsOf(user);
+  const issues = [];
+  const add = (issue) => {
+    issue.key = issue.kind + ":" + crypto.createHash("sha256").update(JSON.stringify(issue.fingerprint)).digest("hex").slice(0, 16);
+    delete issue.fingerprint;
+    if (!issues.some((x) => x.key === issue.key)) issues.push(issue);
+  };
+  for (const c of contacts) {
+    if (c.email && emailNameMismatch(c.name, c.email)) {
+      const other = contacts.find((x) => x.id !== c.id && contactNameKey(x.name) && normEmail(c.email).split("@")[0].replace(/[^a-z]/g, "").includes(contactNameKey(x.name).replace(/ /g, "")));
+      add({
+        kind: "email_name_mismatch", contact_id: c.id,
+        title: `Check this client: ${c.name}`,
+        detail: `The email on file, ${c.email}, looks like it belongs to a different person than ${c.name}.${other ? ` It matches ${other.name}.` : ""} Nothing was changed. Open the lead and check the email, or tap Keep it if it is right.`,
+        evidence: `On file: ${c.name} · ${c.email}${c.phone ? " · " + c.phone : ""}`,
+        fix: null, fingerprint: [c.id, contactNameKey(c.name), normEmail(c.email)],
+      });
+    }
+    const staleEmails = [...new Set([...textEmails(c.stage_why), ...textEmails(c.note)])]
+      .filter((e) => e !== normEmail(c.email) && e !== normEmail(user.email));
+    const stalePhones = [...new Map([...textPhones(c.stage_why), ...textPhones(c.note)].map((p) => [p.norm, p])).values()]
+      .filter((p) => p.norm !== normPhone(c.phone));
+    const nameLabel = String(c.stage_why || "").match(/\bname\s*:\s*([^·\n]+)/i);
+    const staleName = nameLabel && contactNameKey(nameLabel[1]) && contactNameKey(nameLabel[1]) !== contactNameKey(c.name) ? nameLabel[1].trim() : "";
+    if (staleEmails.length || stalePhones.length || staleName) {
+      const staleBits = [...staleEmails, ...stalePhones.map((p) => p.raw), staleName].filter(Boolean);
+      add({
+        kind: "stale_description", contact_id: c.id,
+        title: `Check this client: ${c.name}`,
+        detail: `The description on ${c.name}'s card still mentions ${staleBits.join(", ")}, which does not match the contact info on file now. Tap Fix it to clean the description up. Their name, email, and phone stay as they are.`,
+        evidence: `Description says: ${c.stage_why || c.note || ""} · On file: ${c.name}${c.email ? " · " + c.email : ""}${c.phone ? " · " + c.phone : ""}`,
+        fix: { type: "clean_description" }, fix_label: "Fix it, clean the description",
+        fingerprint: [c.id, normEmail(c.email), normPhone(c.phone), staleEmails, stalePhones.map((p) => p.norm), staleName],
+      });
+    }
+  }
+  for (const [field, label, norm] of [["email", "email", normEmail], ["phone", "phone number", normPhone]]) {
+    const groups = new Map();
+    for (const c of contacts) {
+      const v = norm(c[field]);
+      if (!v || (field === "phone" && v.length < 10)) continue;
+      if (!groups.has(v)) groups.set(v, []);
+      groups.get(v).push(c);
+    }
+    for (const [value, group] of groups) {
+      const names = [...new Set(group.map((c) => contactNameKey(c.name)).filter(Boolean))];
+      if (group.length < 2 || names.length < 2) continue;
+      add({
+        kind: "duplicate_" + field, contact_id: group[0].id, other_ids: group.slice(1).map((c) => c.id),
+        title: `Check these clients: ${group.map((c) => c.name).join(" and ")}`,
+        detail: `The same ${label}, ${group[0][field]}, is on ${group.length} different people: ${group.map((c) => c.name).join(", ")}. That can be right, like family sharing, or it can be a mix-up. Nothing was changed.`,
+        evidence: group.map((c) => `${c.name} · ${c.email || "no email"} · ${c.phone || "no phone"}`).join(" | "),
+        fix: null, fingerprint: [field, value, group.map((c) => c.id).sort()],
+      });
+    }
+  }
+  const suggestUpdate = (c, email, phone, sourceLabel) => {
+    const newEmail = email && normEmail(email) !== normEmail(c.email) ? normEmail(email) : "";
+    const newPhone = phone && normPhone(phone) && normPhone(phone) !== normPhone(c.phone) ? String(phone).trim() : "";
+    if (!newEmail && !newPhone) return;
+    const bits = [newEmail ? `email ${newEmail}` : "", newPhone ? `phone ${newPhone}` : ""].filter(Boolean).join(" and ");
+    add({
+      kind: "newer_evidence", contact_id: c.id,
+      title: `Check this client: ${c.name}`,
+      detail: `${sourceLabel} shows a different ${bits} for ${c.name} than what is on file. Nothing was changed. Tap Fix it to update the card to match, or Keep it to leave it as is.`,
+      evidence: `On file: ${c.email || "no email"} · ${c.phone || "no phone"} · Source: ${bits}`,
+      fix: { type: "update_contact", email: newEmail, phone: newPhone, from_email: normEmail(c.email), from_phone: normPhone(c.phone) },
+      fix_label: "Fix it, update the card",
+      fingerprint: [c.id, normEmail(c.email), normPhone(c.phone), newEmail, normPhone(newPhone)],
+    });
+  };
+  for (const sug of user.lead_suggestions || []) {
+    if (sug.status !== "pending" || !sug.name) continue;
+    const c = contacts.find((x) => contactNameKey(x.name) === contactNameKey(sug.name));
+    if (c) suggestUpdate(c, sug.email, sug.phone, `A newer ${sug.source || "lead"} alert`);
+  }
+  for (const cand of user.candidates || []) {
+    if (cand.kind !== "lead" || !cand.label) continue;
+    const nm = (cand.label.match(/\bname\s*:\s*([^·]+)/i) || [])[1];
+    if (!nm) continue;
+    const c = contacts.find((x) => contactNameKey(x.name) === contactNameKey(nm));
+    if (!c) continue;
+    suggestUpdate(c, textEmails(cand.label)[0] || "", (textPhones(cand.label)[0] || {}).raw || "", "A lead alert in your email");
+  }
+  for (const m of (user.scan_cache && user.scan_cache.emails) || []) {
+    const fromMatch = String(m.from || "").match(/^\s*"?([^"<]+?)"?\s*<([^>]+)>/);
+    if (!fromMatch || AUTOMATED_FROM.test(m.from || "")) continue;
+    const c = contacts.find((x) => contactNameKey(x.name) === contactNameKey(fromMatch[1]));
+    if (c) suggestUpdate(c, fromMatch[2], "", "A recent email from them");
+  }
+  return issues;
+}
+function runClientInfoCheck(user, nowMs = Date.now(), opts = {}) {
+  if (!clientCheckOn(user)) return { ran: false, pending: (user.client_checks || []).filter((x) => x.status === "pending") };
+  const today = new Date(nowMs).toLocaleDateString("en-CA", { timeZone: DEFAULT_TZ });
+  if (!opts.force && user.client_check_last_run === today) {
+    return { ran: false, pending: (user.client_checks || []).filter((x) => x.status === "pending") };
+  }
+  const existing = new Map((user.client_checks || []).map((x) => [x.key, x]));
+  const nowIso = new Date(nowMs).toISOString();
+  user.client_checks = clientCheckIssues(user).map((issue) => {
+    const old = existing.get(issue.key);
+    return {
+      ...issue,
+      id: old ? old.id : crypto.randomUUID(),
+      status: old && old.status === "dismissed" ? "dismissed" : "pending",
+      created_at: old ? old.created_at : nowIso,
+      updated_at: nowIso,
+    };
+  }).slice(0, 200);
+  user.client_check_last_run = today;
+  return { ran: true, pending: user.client_checks.filter((x) => x.status === "pending") };
+}
+function applyClientCheckFix(user, check) {
+  const c = contactsOf(user).find((x) => x.id === check.contact_id);
+  if (!c || !check.fix) return false;
+  if (check.fix.type === "clean_description") {
+    c.stage_why = cleanContactDescription(c, c.stage_why);
+    c.note = cleanContactDescription(c, c.note);
+    return true;
+  }
+  if (check.fix.type === "update_contact") {
+    let changed = false;
+    if (check.fix.email && (!c.email || normEmail(c.email) === check.fix.from_email)) { c.email = check.fix.email; changed = true; }
+    if (check.fix.phone && (!c.phone || normPhone(c.phone) === check.fix.from_phone)) { c.phone = check.fix.phone; changed = true; }
+    if (changed) cleanStageWhy(c);
+    return changed;
+  }
+  return false;
+}
+
 function sourceInfo(raw) {
   const s = String(raw || "").toLowerCase();
   const has = (...ws) => ws.some((w) => s.includes(w));
@@ -2503,11 +2682,13 @@ const server = http.createServer(async (req, res) => {
       user.prefs.push_emails = !!body.get("push_emails");
       user.prefs.overlap_warnings = !!body.get("overlap_warnings");
       user.prefs.inspection_calendar = !!body.get("inspection_calendar");
+      user.prefs.client_info_check = !!body.get("client_info_check");
       const splitV = parseFloat(body.get("split_pct")); if (isFinite(splitV) && splitV >= 0 && splitV <= 100) user.prefs.split_pct = splitV;
       const rateV = parseFloat(body.get("commission_rate")); if (isFinite(rateV) && rateV >= 0 && rateV <= 100) user.prefs.commission_rate = rateV;
       user.prefs.ai_model = body.get("ai_model") === "smart" ? "smart" : "fast";
       user.prefs.intro_template = (body.get("intro_template") || "").trim();
       if (user.prefs.inspection_calendar) await syncAllInspectionDeadlines(store, user, { verify: true }).catch(() => {});
+      if (user.prefs.client_info_check) { try { runClientInfoCheck(user, Date.now(), { force: true }); } catch {} }
       saveStore(store);
       return redirect(res, "/app/settings");
     }
@@ -2607,6 +2788,24 @@ const server = http.createServer(async (req, res) => {
       const access = (body.get("access") || "").trim().slice(0, 200);
       if (key) { user.showing_access = user.showing_access || {}; if (access) user.showing_access[key] = access; else delete user.showing_access[key]; saveStore(store); }
       return redirect(res, "/app");
+    }
+    if (url.pathname === "/api/client-check/fix" && req.method === "POST") {
+      const body = await readBody(req);
+      const check = (user.client_checks || []).find((x) => x.id === body.get("id"));
+      let fixed = false;
+      if (check && check.status === "pending") {
+        fixed = applyClientCheckFix(user, check);
+        if (fixed) check.status = "fixed";
+        try { runClientInfoCheck(user, Date.now(), { force: true }); } catch {}
+        saveStore(store);
+      }
+      return flashRedirect(res, "/app/notifications", fixed ? "Fixed. The card is updated." : "That one could not be fixed automatically. Open the lead and check it by hand.", !fixed);
+    }
+    if (url.pathname === "/api/client-check/keep" && req.method === "POST") {
+      const body = await readBody(req);
+      const check = (user.client_checks || []).find((x) => x.id === body.get("id"));
+      if (check) { check.status = "dismissed"; saveStore(store); }
+      return flashRedirect(res, "/app/notifications", "Kept as is. It will not be flagged again unless the info changes.");
     }
     if (url.pathname === "/api/lead-suggestion/add" && req.method === "POST") {
       const body = await readBody(req);
@@ -2746,6 +2945,8 @@ const server = http.createServer(async (req, res) => {
         c.email = (body.get("email") || "").trim();
         c.source = (body.get("source") || "").trim();
         c.note = (body.get("note") || "").trim();
+        cleanStageWhy(c);
+        try { runClientInfoCheck(user, Date.now(), { force: true }); } catch {}
         saveStore(store);
       }
       return redirect(res, "/app/leads" + (c && c.stage === "purchased" ? "?view=past" : ""));
@@ -2759,6 +2960,7 @@ const server = http.createServer(async (req, res) => {
     if (url.pathname === "/api/contacts/dismiss" && req.method === "POST") {
       const body = await readBody(req);
       user.contacts = contactsOf(user).filter((x) => x.id !== body.get("id"));
+      try { runClientInfoCheck(user, Date.now(), { force: true }); } catch {}
       saveStore(store);
       return redirect(res, "/app/leads");
     }
@@ -2819,6 +3021,7 @@ const server = http.createServer(async (req, res) => {
       user.contacts = contactsOf(user).filter((x) => x.id !== id);
       user.followups = user.followups.filter((f) => f.contact_id !== id);
       user.pending_emails = (user.pending_emails || []).filter((p) => p.contact_id !== id);
+      try { runClientInfoCheck(user, Date.now(), { force: true }); } catch {}
       saveStore(store);
       return redirect(res, "/app/leads");
     }
@@ -3140,10 +3343,14 @@ const server = http.createServer(async (req, res) => {
         }
       }
       if (pendChanged) saveStore(store);
+      try { if (runClientInfoCheck(user).ran) saveStore(store); } catch {}
       const notes = [];
       const newLeadsList = contactsOf(user).filter((c) => c.is_new && c.stage !== "purchased");
       for (const c of newLeadsList) {
         notes.push({ href: "/app/leads", title: `New lead: ${esc(c.name)}`, sub: `${esc(c.source ? sourceInfo(c.source).label : "New lead")}${c.note ? ` · ${esc(c.note)}` : ""}` });
+      }
+      for (const chk of (user.client_checks || []).filter((x) => x.status === "pending")) {
+        notes.push({ href: `/app/notifications#cc-${esc(chk.id)}`, title: chk.title, sub: chk.detail });
       }
       for (const sug of (user.lead_suggestions || []).filter((x) => x.status === "pending")) {
         notes.push({ href: `/app/notifications#ls-${esc(sug.id)}`, title: `Possible new lead from ${esc(sug.source)}`, sub: esc(sug.evidence || sug.subject || "") });
@@ -3240,14 +3447,21 @@ const server = http.createServer(async (req, res) => {
           return `<div class="card" id="insp-${esc(sug.id)}"><strong>Inspection deadline found: ${esc(sug.date)}</strong><br><span class="muted">${esc(sug.why || "")}</span><br><span class="muted">Evidence: ${esc(sug.evidence || "")}</span><br><span class="muted">From: ${esc(sug.from || "")} · Subject: ${esc(sug.subject || "")}</span>${openDeals.length ? `<form method="post" action="/api/inspection-suggestion/add" data-done="Inspection deadline added to calendar" style="margin-top:8px"><input type="hidden" name="id" value="${esc(sug.id)}"><label class="flabel">Which deal is this for?</label><select name="deal_id">${options}</select><button class="btn primary" type="submit" style="margin-top:8px">Add deadline and calendar event</button></form>` : `<p class="muted">Add the deal first, then come back here.</p><a class="btn primary" href="/app/deals?add=1">Add a deal</a>`}<form class="ifl" method="post" action="/api/inspection-suggestion/dismiss" data-done="Dismissed"><input type="hidden" name="id" value="${esc(sug.id)}"><button class="btn" type="submit">Not a deadline</button></form></div>`;
         }).join("");
         const sugCards = (user.lead_suggestions || []).filter((x) => x.status === "pending").map((sug) => `<div class="card" id="ls-${esc(sug.id)}"><strong>Possible new lead from ${esc(sug.source)}</strong><br><span class="muted">The alert did not have enough to add them on its own, so nothing was created. Here is what it said: ${esc(sug.evidence || "")}</span><br><span class="muted">Subject: ${esc(sug.subject || "")}</span><form method="post" action="/api/lead-suggestion/add" data-done="Lead added" style="margin-top:8px"><input type="hidden" name="id" value="${esc(sug.id)}"><input type="text" name="name" value="${esc(sug.name || "")}" placeholder="Their name"><button class="btn primary" type="submit">Add as lead</button></form><form class="ifl" method="post" action="/api/lead-suggestion/dismiss" data-done="Dismissed"><input type="hidden" name="id" value="${esc(sug.id)}"><button class="btn" type="submit">Not a lead</button></form></div>`).join("");
-        const restNotes = notes.filter((n) => n.kind !== "pending_email");
+        const clientCards = (user.client_checks || []).filter((x) => x.status === "pending").map((chk) => {
+          const c = contactsOf(user).find((x) => x.id === chk.contact_id);
+          const leadHref = c ? `/app/leads${c.stage === "purchased" ? "?view=past" : ""}#lead-${esc(c.id)}` : "/app/leads";
+          return `<div class="card" id="cc-${esc(chk.id)}"><strong>${esc(chk.title)}</strong><br><span class="muted">${esc(chk.detail)}</span><br><span class="muted">${esc(chk.evidence || "")}</span><br>${chk.fix ? `<form class="inline" method="post" action="/api/client-check/fix" style="margin-top:8px"><input type="hidden" name="id" value="${esc(chk.id)}"><button class="btn primary" type="submit">${esc(chk.fix_label || "Fix it")}</button></form> ` : ""}<form class="inline" method="post" action="/api/client-check/keep"><input type="hidden" name="id" value="${esc(chk.id)}"><button class="btn" type="submit">Keep it</button></form> <a class="btn" href="${leadHref}">Open lead</a></div>`;
+        }).join("");
+        const restNotes = notes.filter((n) => n.kind !== "pending_email" && !String(n.href || "").startsWith("/app/notifications#cc-"));
         return sendApp(page("Notifications", `
         ${head("Notifications")}
         ${errCard}
+        <p class="muted">Once a day the app cross-checks your clients' info and flags anything that looks mixed up here. It never changes a client's info on its own. You approve every fix.</p>
+        ${clientCards}
         ${pendCards}
         ${inspCards}
         ${sugCards}
-        ${restNotes.length ? restNotes.map((n) => n.kind === "email" && n.view ? `<div class="note"><a href="${n.href}" style="text-decoration:none;color:inherit"><span class="ntitle">${esc(n.title)}</span><br><span class="muted">${esc(n.sub)}</span></a><br><a class="btn" href="${n.view}" target="_blank" rel="noopener" style="margin-top:8px">View</a></div>` : `<a class="note" href="${n.href}"><span class="ntitle">${esc(n.title)}</span><br><span class="muted">${esc(n.sub)}</span></a>`).join("") : (user.pending_emails || []).length ? "" : `<p class="muted">Nothing needs you right now.</p>`}
+        ${restNotes.length ? restNotes.map((n) => n.kind === "email" && n.view ? `<div class="note"><a href="${n.href}" style="text-decoration:none;color:inherit"><span class="ntitle">${esc(n.title)}</span><br><span class="muted">${esc(n.sub)}</span></a><br><a class="btn" href="${n.view}" target="_blank" rel="noopener" style="margin-top:8px">View</a></div>` : `<a class="note" href="${n.href}"><span class="ntitle">${esc(n.title)}</span><br><span class="muted">${esc(n.sub)}</span></a>`).join("") : (clientCards || pendCards || inspCards || sugCards) ? "" : `<p class="muted">Nothing needs you right now.</p>`}
       `));
       }
 
@@ -3355,7 +3569,7 @@ const server = http.createServer(async (req, res) => {
         const pastContacts = allContacts.filter((c) => c.stage === "purchased").sort((a, b) => new Date(b.purchased_at || b.created_at) - new Date(a.purchased_at || a.created_at));
         const contactName = (id) => { const c = allContacts.find((x) => x.id === id); return c ? c.name : ""; };
         const stageOptions = (c) => Object.keys(STAGE_LABELS).map((s) => `<option value="${s}"${c.stage === s ? " selected" : ""}>${STAGE_LABELS[s]}</option>`).join("");
-        const contactCard = (c) => `<div class="card ccard" data-q="${esc((c.name + " " + c.phone + " " + c.email + " " + c.source + " " + c.note).toLowerCase())}">
+        const contactCard = (c) => `<div class="card ccard" id="lead-${esc(c.id)}" data-q="${esc((c.name + " " + c.phone + " " + c.email + " " + c.source + " " + c.note).toLowerCase())}">
           <strong>${esc(c.name)}</strong> <span class="muted">${stageLabel(c.stage)}</span>${c.is_new ? ` <span class="badge">New</span>` : ""}
           ${c.stage_why ? `<br><span class="muted">${esc(c.stage_why)}</span>` : ""}
           ${c.source ? `<br><span class="muted">From ${esc(sourceInfo(c.source).label)}</span>` : ""}
@@ -3647,6 +3861,11 @@ const server = http.createServer(async (req, res) => {
           <label><input type="checkbox" name="inspection_calendar"${chk(prefs.inspection_calendar)}> Add inspection deadlines to my calendar automatically</label><br>
           ${serviceConnected(user, "calendar") ? "" : `<span class="muted">This needs a connected calendar. Connect Google or Microsoft and deadlines sync on their own.</span><br>${connectButtons("calendar")}<br>`}
           <span class="muted">When a deal has an inspection deadline, or an email clearly states one for a deal, the app adds an all-day "Inspection Contingency Due" event to your connected Google or Outlook calendar and keeps it in sync. Turning this off pauses new sync and leaves existing events alone.</span>
+          </div>
+          <h2>Client info check</h2>
+          <div class="card">
+          <label><input type="checkbox" name="client_info_check"${chk(prefs.client_info_check)}> Check my clients' info once a day</label><br>
+          <span class="muted">Once a day the app cross-checks names, emails, and phone numbers for mix-ups, like one person's email on another person's card. Anything suspicious shows in Notifications for your OK. It never changes a client's info on its own.</span>
           </div>
           <h2>Suggested replies</h2>
           <div class="card">
