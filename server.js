@@ -234,6 +234,16 @@ function page(title, body) {
   .banner .btitle { font-size: 1.12rem; font-weight: 700; }
   .banner.allclear { border-left-color: #188038; }
   .note .ntitle { font-weight: 600; }
+  .briefbtn { display: block; text-align: center; font-size: 1.08rem; padding: 16px 18px; margin: 12px 0; }
+  .briefsum { font-size: 1.05rem; }
+  .timeline { border-left: 3px solid #eadfce; margin: 8px 0 8px 6px; padding-left: 16px; }
+  .titem { position: relative; padding: 10px 0; border-bottom: 1px solid #f0e7d6; }
+  .titem:last-child { border-bottom: none; }
+  .titem::before { content: ""; position: absolute; left: -22px; top: 16px; width: 9px; height: 9px; border-radius: 999px; background: #c9a227; }
+  .titem.showing { background: #fff8e6; border: 1px solid #eadfce; border-radius: 12px; padding: 12px; margin: 8px 0; }
+  .titem.showing::before { left: -28px; }
+  .ttime { font-weight: 800; color: #0a1f3c; }
+  .gapline { opacity: 0.7; font-size: 0.9rem; padding: 6px 0; }
   .tile.wide { grid-column: span 2; text-align: center; }
   .mailbody { white-space: pre-wrap; overflow-wrap: anywhere; word-break: break-word; min-width: 0; margin-top: 10px; font-size: 0.95rem; }
   details { margin-top: 8px; } details summary { cursor: pointer; }
@@ -1090,6 +1100,57 @@ function overlapPairs(events) {
   }
   return out;
 }
+
+
+// ---------- Daily Brief ----------
+// Jordan, Dec 16, 2026: one easy page for the day ahead. It always computes
+// the current local day fresh on load, so it resets at midnight on its own
+// and never shows yesterday. No AI needed.
+// BRIEF_START
+function briefDayKey(nowMs, tz) {
+  return new Date(nowMs == null ? Date.now() : nowMs).toLocaleDateString("en-CA", { timeZone: tz || DEFAULT_TZ });
+}
+function briefShiftDay(dayKey, days) {
+  const d = new Date(dayKey + "T12:00:00Z");
+  d.setUTCDate(d.getUTCDate() + days);
+  return d.toISOString().slice(0, 10);
+}
+function briefEventDay(ev, tz) {
+  if (ev && ev.start && ev.start.date) return String(ev.start.date).slice(0, 10);
+  if (ev && ev.start && ev.start.dateTime) return briefDayKey(new Date(ev.start.dateTime).getTime(), tz);
+  return "";
+}
+function briefEventsForDay(events, dayKey, tz) {
+  return (events || []).filter((ev) => {
+    if (ev && ev.start && ev.start.date) {
+      const end = ev.end && ev.end.date ? String(ev.end.date).slice(0, 10) : briefShiftDay(String(ev.start.date).slice(0, 10), 1);
+      return String(ev.start.date).slice(0, 10) <= dayKey && dayKey < end;
+    }
+    return briefEventDay(ev, tz) === dayKey;
+  }).sort((a, b) => {
+    const at = a.start && a.start.dateTime ? new Date(a.start.dateTime).getTime() : -1;
+    const bt = b.start && b.start.dateTime ? new Date(b.start.dateTime).getTime() : -1;
+    return at - bt;
+  });
+}
+function briefGaps(events) {
+  const timed = (events || []).filter((ev) => ev.start && ev.start.dateTime && ev.end && ev.end.dateTime)
+    .map((ev) => ({ s: new Date(ev.start.dateTime).getTime(), e: new Date(ev.end.dateTime).getTime() }))
+    .filter((x) => isFinite(x.s) && isFinite(x.e) && x.e > x.s).sort((a, b) => a.s - b.s);
+  const gaps = [];
+  let busyUntil = null;
+  for (const x of timed) {
+    if (busyUntil != null && x.s - busyUntil >= 45 * 60000) gaps.push({ from: busyUntil, to: x.s, mins: Math.round((x.s - busyUntil) / 60000) });
+    busyUntil = busyUntil == null ? x.e : Math.max(busyUntil, x.e);
+  }
+  return gaps;
+}
+function briefGapLabel(mins) {
+  if (mins < 60) return mins + " min free";
+  const h = Math.floor(mins / 60), m = mins % 60;
+  return h + " hr" + (m ? " " + m + " min" : "") + " free";
+}
+// BRIEF_END
 
 // ---------- automatic lead detection ----------
 // LEAD_PARSE_START
@@ -3277,10 +3338,10 @@ const server = http.createServer(async (req, res) => {
       return redirect(res, "/app/flow");
     }
 
-    const appPaths = ["/app", "/app/emails", "/app/calendar", "/app/leads", "/app/calculator", "/app/receipts", "/app/connections", "/app/flow", "/app/files", "/app/settings", "/app/ooo", "/app/notifications", "/app/deals"];
+    const appPaths = ["/app", "/app/emails", "/app/calendar", "/app/leads", "/app/calculator", "/app/receipts", "/app/connections", "/app/flow", "/app/files", "/app/settings", "/app/ooo", "/app/notifications", "/app/deals", "/app/brief"];
     if (appPaths.includes(url.pathname)) {
       const tabbarFor = (p) => {
-        const key = p === "/app" || p === "/app/notifications" ? "today" : p === "/app/emails" || p === "/app/flow" ? "emails" : p === "/app/calendar" ? "calendar" : p === "/app/leads" ? "leads" : "more";
+        const key = p === "/app" || p === "/app/notifications" || p === "/app/brief" ? "today" : p === "/app/emails" || p === "/app/flow" ? "emails" : p === "/app/calendar" ? "calendar" : p === "/app/leads" ? "leads" : "more";
         const tab = (href, icon, label, k) => `<a href="${href}"${key === k ? ` class="on"` : ""}><span class="tic2">${icon}</span>${label}</a>`;
         return `<nav class="tabbar">${tab("/app", "🏠", "Today", "today")}${tab("/app/emails", "📧", "Emails", "emails")}${tab("/app/calendar", "📅", "Calendar", "calendar")}${tab("/app/leads", "🎯", "Leads", "leads")}${tab("/app/settings", "⚙️", "More", "more")}</nav>`;
       };
@@ -3291,12 +3352,24 @@ const server = http.createServer(async (req, res) => {
       if (needsData) {
         try {
           const cache = user.scan_cache;
-          if (cache && Date.now() - cache.at < 180000 && Array.isArray(cache.emails)) {
+          if (cache && cache.day === briefDayKey() && Date.now() - cache.at < 180000 && Array.isArray(cache.emails)) {
             events = cache.events || []; emails = cache.emails; candidates = cache.candidates || [];
+          } else if (url.pathname === "/app/brief") {
+            // Brief only asks connected services, so a brand-new user gets
+            // connect guidance instead of a load error.
+            if (serviceConnected(user, "calendar")) events = await calToday(store, user).catch((e) => { dataError = String(e.message || e); return []; });
+            if (serviceConnected(user, "mail")) {
+              emails = await mailHighlights(store, user).catch((e) => { dataError = dataError || String(e.message || e); return []; });
+              candidates = await emailEventCandidates(store, user).catch(() => []);
+            }
+            if (serviceConnected(user, "calendar") && serviceConnected(user, "mail") && !dataError) {
+              user.scan_cache = { at: Date.now(), day: briefDayKey(), events, emails, candidates };
+              saveStore(store);
+            }
           } else {
             [events, emails] = await Promise.all([calToday(store, user), mailHighlights(store, user)]);
             candidates = await emailEventCandidates(store, user).catch(() => []);
-            user.scan_cache = { at: Date.now(), events, emails, candidates };
+            user.scan_cache = { at: Date.now(), day: briefDayKey(), events, emails, candidates };
             saveStore(store);
           }
         } catch (e) {
@@ -3416,6 +3489,7 @@ const server = http.createServer(async (req, res) => {
         ${errCard}
         ${notes.length ? `<div class="ghostwrap"><img class="ghostwave" id="ghost" src="/logo.webp" alt="Your assistant"><a class="banner" href="${notes[0].href}"><span class="btitle">${esc(notes[0].title)}</span><br><span class="muted">${esc(notes[0].sub)}</span>${notes.length > 1 ? `<br><span class="muted">+${notes.length - 1} more waiting</span>` : ""}</a></div><script>(function () { var g = document.getElementById("ghost"); if (!g) return; if (window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches) return; var moves = ["move-wave", "move-bounce", "move-tip"]; function play() { var m = moves[Math.floor(Math.random() * moves.length)]; g.classList.remove("move-wave", "move-bounce", "move-tip"); void g.offsetWidth; g.classList.add(m); setTimeout(play, 2600 + Math.random() * 3400); } setTimeout(play, 700); })();</script>` : `<div class="banner allclear"><span class="btitle">All caught up</span><br><span class="muted">Nothing needs you right now.</span></div>`}
         <p><a class="btn ${notes.length ? "primary" : ""}" href="/app/notifications">🔔 Notifications${notes.length ? ` · ${notes.length} waiting` : ""}</a></p>
+        <a class="btn primary briefbtn" href="/app/brief">☀️ Daily Brief<br><span style="font-weight:400;font-size:0.92rem">Your whole day on one easy page</span></a>
         ${showingCard}
         ${overlapCard}
         ${dealDueCard}
@@ -3432,6 +3506,96 @@ const server = http.createServer(async (req, res) => {
           <a class="tile wide" href="https://web.whatsapp.com/" target="_blank" rel="noopener"><div class="tic">💬</div><div class="tname">Text messages</div><div class="tsub">Sign into WhatsApp to text your clients</div></a>
           <a class="tile wide" href="/app/settings"><div class="tic">⚙️</div><div class="tname">Settings</div><div class="tsub">Notifications, replies, out of office</div></a>
         </div>
+      `));
+      }
+
+
+      if (url.pathname === "/app/brief") {
+        const dayKey = briefDayKey();
+        const tomorrowKey = briefShiftDay(dayKey, 1);
+        const dateHead = new Date(dayKey + "T12:00:00Z").toLocaleDateString("en-US", { weekday: "long", month: "long", day: "numeric", timeZone: "UTC" });
+        const calOn = serviceConnected(user, "calendar");
+        const mailOn = serviceConnected(user, "mail");
+        const todayEv = briefEventsForDay(events, dayKey);
+        const allDay = todayEv.filter((ev) => !(ev.start && ev.start.dateTime));
+        const timed = todayEv.filter((ev) => ev.start && ev.start.dateTime);
+        const gaps = briefGaps(timed);
+        const showings = todayEv.map((ev) => showingInfo(user, ev)).filter(Boolean);
+        const showingKeys = new Set(showings.map((sh) => sh.key));
+        const overlaps = (user.prefs || {}).overlap_warnings !== false ? overlapPairs(timed) : [];
+        const dealDue = dealDueSoon(user, 7);
+        const clientFlags = (user.client_checks || []).filter((x) => x.status === "pending");
+        const leadSugs = (user.lead_suggestions || []).filter((x) => x.status === "pending");
+        const inspSugs = (user.inspection_suggestions || []).filter((x) => x.status === "pending");
+        const pendEmails = user.pending_emails || [];
+        const doneSetB = new Set(user.flow_done || []);
+        const snoozeB = snoozeIdSet(user);
+        const unread = emails.filter((m) => m.unread && !doneSetB.has(m.id) && !snoozeB.has(m.id));
+        const importantAuto = /(followupboss|zillow|realtor\.com|homes\.com|clickcontracts|docusign|title|closing|showingtime)/i;
+        const needMail = [...unread.filter((m) => !AUTOMATED_FROM.test(m.from)), ...unread.filter((m) => AUTOMATED_FROM.test(m.from) && importantAuto.test(m.from + " " + m.subject))].slice(0, 8);
+        const needCount = needMail.length + candidates.length + newLeadsList.length + leadSugs.length + clientFlags.length + pendEmails.length + inspSugs.length + dueNow.length;
+        const firstTimed = timed[0];
+        const longestGap = gaps.length ? Math.max(...gaps.map((g) => g.mins)) : 0;
+        const summaryBits = [];
+        if (!calOn) summaryBits.push("Connect your calendar and this page fills in with your day.");
+        else if (!todayEv.length) summaryBits.push("Nothing on your calendar today. A clear day.");
+        else {
+          summaryBits.push(`${todayEv.length} thing${todayEv.length === 1 ? "" : "s"} on your calendar today${firstTimed ? `, first at ${fmtTime(firstTimed)}` : ""}.`);
+          if (showings.length) summaryBits.push(`${showings.length} showing${showings.length === 1 ? "" : "s"}.`);
+          if (allDay.length) summaryBits.push(`${allDay.length} all-day deadline${allDay.length === 1 ? "" : "s"}.`);
+          if (longestGap) summaryBits.push(`Longest open stretch: ${briefGapLabel(longestGap).replace(" free", "")}.`);
+        }
+        if (needCount) summaryBits.push(`${needCount} thing${needCount === 1 ? "" : "s"} need${needCount === 1 ? "s" : ""} you below.`);
+        else if (calOn || mailOn) summaryBits.push("Nothing else needs you right now.");
+        const endTime = (ev) => ev.end && ev.end.dateTime ? new Date(ev.end.dateTime).toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit", timeZone: DEFAULT_TZ }) : "";
+        const gapBefore = new Map();
+        for (const g of gaps) gapBefore.set(g.to, g.mins);
+        const timeline = timed.length ? `<div class="timeline">` + timed.map((ev) => {
+          const sh = showingInfo(user, ev);
+          const gap = gapBefore.get(new Date(ev.start.dateTime).getTime());
+          const gapHtml = gap ? `<div class="gapline">☕ ${esc(briefGapLabel(gap))} before this</div>` : "";
+          if (sh) {
+            const maps = `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(sh.address)}`;
+            return `${gapHtml}<div class="titem showing"><span class="ttime">${esc(fmtTime(ev))}${endTime(ev) ? " to " + esc(endTime(ev)) : ""}</span><br><strong>🏠 Showing: ${esc(sh.address)}</strong>${sh.buyer ? `<br><span class="muted">With: ${esc(sh.buyer)}</span>` : ""}${sh.lock ? `<br>🔑 Access: <strong>${esc(sh.lock)}</strong>` : `<br><span class="muted">No access info on file yet.</span>`}${sh.directions ? `<br><span class="muted">${esc(sh.directions)}</span>` : ""}${sh.notes ? `<br><span class="muted">${esc(sh.notes)}</span>` : ""}<br><a class="btn" href="${maps}" target="_blank" rel="noopener" style="margin-top:8px">Directions</a></div>`;
+          }
+          return `${gapHtml}<div class="titem"><span class="ttime">${esc(fmtTime(ev))}${endTime(ev) ? " to " + esc(endTime(ev)) : ""}</span><br><strong>${esc(ev.summary || "(no title)")}</strong>${ev.location ? `<br><span class="muted">📍 ${esc(ev.location)}</span>` : ""}</div>`;
+        }).join("") + `</div>` : "";
+        const listCard = (href, title, sub) => `<a class="note" href="${href}"><span class="ntitle">${esc(title)}</span>${sub ? `<br><span class="muted">${esc(sub)}</span>` : ""}</a>`;
+        const needsHtml = [
+          ...dueNow.map((f) => listCard("/app/leads", `Follow-up due: ${f.text}`, dueLabel(f))),
+          ...newLeadsList.map((c) => listCard("/app/leads", `New lead: ${c.name}`, `${c.source ? sourceInfo(c.source).label : "New lead"}${c.note ? " · " + c.note : ""}`)),
+          ...leadSugs.map((sug) => listCard(`/app/notifications#ls-${sug.id}`, `Possible new lead from ${sug.source}`, sug.evidence || sug.subject || "")),
+          ...clientFlags.map((chk) => listCard(`/app/notifications#cc-${chk.id}`, chk.title, chk.detail)),
+          ...inspSugs.map((sug) => listCard(`/app/notifications#insp-${sug.id}`, `Inspection deadline ${sug.date} found in email`, sug.why || sug.evidence || "")),
+          ...pendEmails.map((pe) => listCard(`/app/notifications#pe-${pe.id}`, pe.kind === "welcome" ? `Send the welcome email to ${pe.name}?` : `Ask ${pe.name} for a review?`, pe.why || "")),
+          ...candidates.map((c) => listCard(`/app/emails#cand-${c.id}`, `Add to calendar? ${plain(c.title)}`, `${c.label} · from ${senderName(c.from)}`)),
+        ].join("");
+        let tomorrowHtml = "";
+        if (calOn) {
+          try {
+            const ty = Number(tomorrowKey.slice(0, 4)), tm = Number(tomorrowKey.slice(5, 7));
+            const byDayT = await calMonth(store, user, ty, tm);
+            const tEv = briefEventsForDay(byDayT[tomorrowKey] || [], tomorrowKey);
+            if (tEv.length) tomorrowHtml = `<h2>Tomorrow at a glance</h2>` + tEv.slice(0, 5).map((ev) => `<div class="card"><strong>${esc(fmtTime(ev))}</strong> ${esc(ev.summary || "(no title)")}${ev.location ? `<br><span class="muted">📍 ${esc(ev.location)}</span>` : ""}</div>`).join("") + (tEv.length > 5 ? `<p class="muted">Plus ${tEv.length - 5} more tomorrow. <a href="/app/calendar">Open Calendar</a></p>` : "");
+          } catch {}
+        }
+        return sendApp(page("Daily Brief", `
+        ${head("Daily Brief")}
+        <p class="eyebrow">${esc(dateHead)}</p>
+        <div class="card briefsum"><strong>${esc(summaryBits.join(" "))}</strong><br><span class="muted">This page is just for today. At midnight it resets and shows the new day.</span></div>
+        ${errCard}
+        ${calOn ? "" : connectCard(...CONNECT_CAL)}
+        ${allDay.length ? `<h2>All day</h2>` + allDay.map((ev) => `<div class="card"><strong>📌 ${esc(ev.summary || "(no title)")}</strong>${ev.location ? `<br><span class="muted">📍 ${esc(ev.location)}</span>` : ""}</div>`).join("") : ""}
+        <h2>Your day</h2>
+        ${timed.length ? timeline : `<p class="muted">${calOn ? "No timed events today. The day is yours." : "No calendar connected yet, so there is no schedule to show."}</p>`}
+        ${overlaps.length ? `<div class="card"><strong>⚠️ Overlapping events</strong>${overlaps.map(([a, b]) => `<br><span class="muted">${esc(fmtTime(a))} ${esc(a.summary || "(no title)")} overlaps ${esc(fmtTime(b))} ${esc(b.summary || "(no title)")}</span>`).join("")}</div>` : ""}
+        ${dealDue.length ? `<h2>Deal deadlines coming up</h2>` + dealDue.map((x) => listCard("/app/deals", `${x.overdue ? "Overdue: " : ""}${x.label} · ${x.date}`, `${x.deal.property || x.deal.client_name || "Deal"}${x.deal.client_name && x.deal.property ? " · " + x.deal.client_name : ""}`)).join("") : ""}
+        <h2>Needs you</h2>
+        ${needsHtml || `<p class="muted">Nothing waiting on you. Nice.</p>`}
+        <h2>Email to look at</h2>
+        ${mailOn ? (needMail.length ? needMail.map((m) => listCard(`/app/emails#mail-${m.id}`, `${senderName(m.from)}`, m.subject)).join("") + `<p><a class="btn" href="/app/flow">Work through unread emails</a></p>` : `<p class="muted">No unread email needs you right now.</p>`) : connectCard(...CONNECT_MAIL)}
+        ${tomorrowHtml}
+        <p class="muted">Want the full picture? <a href="/app/calendar">Calendar</a> · <a href="/app/emails">Emails</a> · <a href="/app/leads">Leads</a> · <a href="/app/notifications">Notifications</a></p>
       `));
       }
 
