@@ -3735,7 +3735,7 @@ const server = http.createServer(async (req, res) => {
         const showingCard = `<h2>Today's showings · ${esc(dateLine)}</h2>` + (showingsToday.length ? showingsToday.map((sh) => {
           const maps = `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(sh.address)}`;
           return `<div class="card"><strong>${esc(fmtTime(sh.ev))} · ${esc(sh.address)}</strong>${sh.buyer ? `<br><span class="muted">Buyer: ${esc(sh.buyer)}</span>` : ""}${sh.lock ? `<br>🔑 Access: <strong>${esc(sh.lock)}</strong>` : `<br><span class="muted">No access info on file. ShowingTime confirmations add it on their own. If this showing was set up another way, paste the lockbox or access info here once and it will show on the card.</span><form method="post" action="/api/showing/access" data-done="Access info saved" style="display:flex;gap:8px;margin-top:6px"><input type="hidden" name="key" value="${esc(sh.key)}"><input type="text" name="access" placeholder="Lockbox combination, keypad, alarm..." style="flex:1"><button class="btn" type="submit">Save</button></form>`}${sh.directions ? `<br><span class="muted">${esc(sh.directions)}</span>` : ""}${sh.notes ? `<br><span class="muted">${esc(sh.notes)}</span>` : ""}<br><a class="btn" href="${maps}" target="_blank" rel="noopener" style="margin-top:8px">Directions</a></div>`;
-        }).join("") : `<div class="card"><span class="muted">No showings today. This follows your calendar, so a showing added or deleted there updates here on the next load.</span></div>`);
+        }).join("") : `<div class="card"><span class="muted">☀️ No showings, Enjoy your day</span></div>`);
         const overlaps = (user.prefs || {}).overlap_warnings_optin === true ? overlapPairs(events) : [];
         const overlapCard = overlaps.length ? `<div class="card"><strong>⚠️ Overlapping events today</strong>${overlaps.map(([a, b]) => `<br><span class="muted">${esc(fmtTime(a))} ${esc(a.summary || "(no title)")} overlaps ${esc(fmtTime(b))} ${esc(b.summary || "(no title)")}</span>`).join("")}<br><span class="muted">You can turn these warnings off in Settings.</span></div>` : "";
         const dealDue = dealDueSoon(user, 7);
@@ -3815,6 +3815,7 @@ const server = http.createServer(async (req, res) => {
         const dayKey = briefDayKey();
         const tomorrowKey = briefShiftDay(dayKey, 1);
         const dateHead = new Date(dayKey + "T12:00:00Z").toLocaleDateString("en-US", { weekday: "long", month: "long", day: "numeric", timeZone: "UTC" });
+        const tomorrowHead = new Date(tomorrowKey + "T12:00:00Z").toLocaleDateString("en-US", { weekday: "long", month: "short", day: "numeric", timeZone: "UTC" });
         const calOn = serviceConnected(user, "calendar");
         const mailOn = serviceConnected(user, "mail");
         const todayEv = briefEventsForDay(events, dayKey);
@@ -3878,7 +3879,7 @@ const server = http.createServer(async (req, res) => {
             const byDayT = await calMonth(store, user, ty, tm);
             const tEv = briefEventsForDay(byDayT[tomorrowKey] || [], tomorrowKey);
             const tEvD = [...dedupeAllDay(tEv.filter((ev) => !(ev.start && ev.start.dateTime))), ...tEv.filter((ev) => ev.start && ev.start.dateTime)];
-          if (tEvD.length) tomorrowHtml = `<h2>Tomorrow at a glance</h2>` + tEvD.slice(0, 5).map((ev) => `<div class="card"><strong>${esc(fmtTime(ev))}</strong> ${esc(ev.summary || "(no title)")}${ev.location ? `<br><span class="muted">📍 ${esc(ev.location)}</span>` : ""}</div>`).join("") + (tEvD.length > 5 ? `<p class="muted">Plus ${tEvD.length - 5} more tomorrow. <a href="/app/calendar">Open Calendar</a></p>` : "");
+          if (tEvD.length) tomorrowHtml = `<h2>Tomorrow at a glance · ${esc(tomorrowHead)}</h2>` + tEvD.slice(0, 5).map((ev) => `<div class="card"><strong>${esc(fmtTime(ev))}</strong> ${esc(ev.summary || "(no title)")}${ev.location ? `<br><span class="muted">📍 ${esc(ev.location)}</span>` : ""}</div>`).join("") + (tEvD.length > 5 ? `<p class="muted">Plus ${tEvD.length - 5} more on ${esc(tomorrowHead)}. <a href="/app/calendar">Open Calendar</a></p>` : "");
           } catch {}
         }
         return sendApp(page("Daily Brief", `
@@ -3887,8 +3888,8 @@ const server = http.createServer(async (req, res) => {
         <div class="card briefsum"><strong>${esc(summaryBits.join(" "))}</strong><br><span class="muted">This page is just for today. At midnight it resets and shows the new day.</span></div>
         ${errCard}
         ${calOn ? "" : connectCard(...CONNECT_CAL)}
-        ${allDay.length ? `<h2>All day</h2>` + allDay.slice(0, 3).map((ev) => `<div class="card"><strong>📌 ${esc(ev.summary)}</strong>${ev.location ? `<br><span class="muted">📍 ${esc(ev.location)}</span>` : ""}</div>`).join("") + (allDay.length > 3 ? `<p class="muted">+${allDay.length - 3} more all-day. <a href="/app/calendar">Open Calendar</a></p>` : "") : ""}
-        <h2>Your day</h2>
+        ${allDay.length ? `<h2>All day · ${esc(dateHead)}</h2>` + allDay.slice(0, 3).map((ev) => `<div class="card"><strong>📌 ${esc(ev.summary)}</strong>${ev.location ? `<br><span class="muted">📍 ${esc(ev.location)}</span>` : ""}</div>`).join("") + (allDay.length > 3 ? `<p class="muted">+${allDay.length - 3} more all-day. <a href="/app/calendar">Open Calendar</a></p>` : "") : ""}
+        <h2>Your day · ${esc(dateHead)}</h2>
         ${timed.length ? timeline : `<p class="muted">${calOn ? "No timed events today. The day is yours." : "No calendar connected yet, so there is no schedule to show."}</p>`}
         ${overlaps.length ? `<div class="card"><strong>⚠️ Overlapping events</strong>${overlaps.map(([a, b]) => `<br><span class="muted">${esc(fmtTime(a))} ${esc(a.summary || "(no title)")} overlaps ${esc(fmtTime(b))} ${esc(b.summary || "(no title)")}</span>`).join("")}</div>` : ""}
         ${dealDue.length ? `<h2>Deal deadlines coming up</h2>` + dealDue.map((x) => listCard("/app/deals", `${x.overdue ? "Overdue: " : ""}${x.label} · ${x.date}`, `${x.deal.property || x.deal.client_name || "Deal"}${x.deal.client_name && x.deal.property ? " · " + x.deal.client_name : ""}`)).join("") : ""}
@@ -4002,7 +4003,7 @@ const server = http.createServer(async (req, res) => {
         ${head("Calendar")}
         ${serviceConnected(user, "calendar") ? "" : connectCard(...CONNECT_CAL)}
         ${errCard}
-        <h2>Calendar today</h2>
+        <h2>Calendar today · ${esc(new Date(todayKey + "T12:00:00Z").toLocaleDateString("en-US", { weekday: "long", month: "short", day: "numeric", timeZone: "UTC" }))}</h2>
         ${events.length ? `<ul>${events.map((ev) => `<li><strong>${esc(fmtTime(ev))}</strong> ${esc(ev.summary || "(no title)")}${ev.location ? ` <span class="muted">${esc(ev.location)}</span>` : ""}</li>`).join("")}</ul>` : `<p class="muted">Nothing on the calendar today.</p>`}
         <h2>Full calendar</h2>
         <p><a class="btn" href="https://calendar.google.com/calendar/r" target="_blank" rel="noopener">Open in Google Calendar</a></p>
