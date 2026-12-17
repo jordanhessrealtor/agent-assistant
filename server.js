@@ -2741,7 +2741,7 @@ const server = http.createServer(async (req, res) => {
       user.prefs.push_candidates = !!body.get("push_candidates");
       user.prefs.push_leads = !!body.get("push_leads");
       user.prefs.push_emails = !!body.get("push_emails");
-      user.prefs.overlap_warnings = !!body.get("overlap_warnings");
+      user.prefs.overlap_warnings_optin = !!body.get("overlap_warnings_optin"); delete user.prefs.overlap_warnings;
       user.prefs.inspection_calendar = !!body.get("inspection_calendar");
       user.prefs.client_info_check = !!body.get("client_info_check");
       const splitV = parseFloat(body.get("split_pct")); if (isFinite(splitV) && splitV >= 0 && splitV <= 100) user.prefs.split_pct = splitV;
@@ -3467,7 +3467,7 @@ const server = http.createServer(async (req, res) => {
           const maps = `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(sh.address)}`;
           return `<div class="card"><strong>${esc(fmtTime(sh.ev))} · ${esc(sh.address)}</strong>${sh.buyer ? `<br><span class="muted">Buyer: ${esc(sh.buyer)}</span>` : ""}${sh.lock ? `<br>🔑 Access: <strong>${esc(sh.lock)}</strong>` : `<br><span class="muted">No access info on file. ShowingTime confirmations add it on their own. If this showing was set up another way, paste the lockbox or access info here once and it will show on the card.</span><form method="post" action="/api/showing/access" data-done="Access info saved" style="display:flex;gap:8px;margin-top:6px"><input type="hidden" name="key" value="${esc(sh.key)}"><input type="text" name="access" placeholder="Lockbox combination, keypad, alarm..." style="flex:1"><button class="btn" type="submit">Save</button></form>`}${sh.directions ? `<br><span class="muted">${esc(sh.directions)}</span>` : ""}${sh.notes ? `<br><span class="muted">${esc(sh.notes)}</span>` : ""}<br><a class="btn" href="${maps}" target="_blank" rel="noopener" style="margin-top:8px">Directions</a></div>`;
         }).join("") : "";
-        const overlaps = (user.prefs || {}).overlap_warnings !== false ? overlapPairs(events) : [];
+        const overlaps = (user.prefs || {}).overlap_warnings_optin === true ? overlapPairs(events) : [];
         const overlapCard = overlaps.length ? `<div class="card"><strong>⚠️ Overlapping events today</strong>${overlaps.map(([a, b]) => `<br><span class="muted">${esc(fmtTime(a))} ${esc(a.summary || "(no title)")} overlaps ${esc(fmtTime(b))} ${esc(b.summary || "(no title)")}</span>`).join("")}<br><span class="muted">You can turn these warnings off in Settings.</span></div>` : "";
         const dealDue = dealDueSoon(user, 7);
         const dealDueCard = dealDue.length ? `<h2>Deal deadlines</h2>` + dealDue.map((x) => `<div class="card"><strong>${x.overdue ? "⚠️ Overdue: " : ""}${esc(x.label)} · ${esc(x.date)}</strong><br><span class="muted">${esc(x.deal.property || x.deal.client_name || "Deal")}${x.deal.client_name && x.deal.property ? " · " + esc(x.deal.client_name) : ""}</span><form class="ifl" method="post" action="/api/deals/checklist" data-done="Marked done"><input type="hidden" name="id" value="${esc(x.deal.id)}"><input type="hidden" name="key" value="${esc(x.key)}"><input type="hidden" name="back" value="home"><button class="btn" type="submit" style="margin-left:8px">Done</button></form></div>`).join("") : "";
@@ -3522,7 +3522,7 @@ const server = http.createServer(async (req, res) => {
         const gaps = briefGaps(timed);
         const showings = todayEv.map((ev) => showingInfo(user, ev)).filter(Boolean);
         const showingKeys = new Set(showings.map((sh) => sh.key));
-        const overlaps = (user.prefs || {}).overlap_warnings !== false ? overlapPairs(timed) : [];
+        const overlaps = (user.prefs || {}).overlap_warnings_optin === true ? overlapPairs(timed) : [];
         const dealDue = dealDueSoon(user, 7);
         const clientFlags = (user.client_checks || []).filter((x) => x.status === "pending");
         const leadSugs = (user.lead_suggestions || []).filter((x) => x.status === "pending");
@@ -4018,7 +4018,7 @@ const server = http.createServer(async (req, res) => {
           <label><input type="checkbox" name="push_emails"${chk(prefs.push_emails)}> New emails from real people</label><br>
           <label><input type="checkbox" name="push_followups"${chk(prefs.push_followups)}> Follow-up reminders, when a follow-up comes due</label><br>
           <label><input type="checkbox" name="push_candidates"${chk(prefs.push_candidates)}> Emails that need your answer</label><br>
-          <label><input type="checkbox" name="overlap_warnings"${chk(prefs.overlap_warnings)}> Warn me on the home screen when today's events overlap</label>
+          <label><input type="checkbox" name="overlap_warnings_optin"${prefs.overlap_warnings_optin === true ? " checked" : ""}> Warn me about overlapping events</label><br><span class="muted">Off unless you turn it on. When on, the home screen and Daily Brief point out events that overlap today.</span>
           </div>
           <h2>Inspection deadlines</h2>
           <div class="card">
