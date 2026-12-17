@@ -530,8 +530,8 @@ function htmlToText(html) {
 }
 async function msMailList(store, user, unreadOnly) {
   const filter = unreadOnly ? "&$filter=" + encodeURIComponent("isRead eq false") : "";
-  const data = await graphReq(store, user, "GET", `https://graph.microsoft.com/v1.0/me/mailFolders/inbox/messages?$top=25&$orderby=${encodeURIComponent("receivedDateTime desc")}&$select=id,from,subject,receivedDateTime,isRead,bodyPreview${filter}`);
-  return (data.value || []).map((m) => ({ id: m.id, from: msFrom(m), subject: m.subject || "(no subject)", date: m.receivedDateTime || "", unread: m.isRead === false, snippet: m.bodyPreview || "" }));
+  const data = await graphReq(store, user, "GET", `https://graph.microsoft.com/v1.0/me/mailFolders/inbox/messages?$top=25&$orderby=${encodeURIComponent("receivedDateTime desc")}&$select=id,from,subject,receivedDateTime,isRead,bodyPreview,inferenceClassification,internetMessageHeaders${filter}`);
+  return (data.value || []).map((m) => ({ id: m.id, from: msFrom(m), subject: m.subject || "(no subject)", date: m.receivedDateTime || "", unread: m.isRead === false, snippet: m.bodyPreview || "", labels: m.inferenceClassification === "other" ? ["CATEGORY_PROMOTIONS"] : [], headers: Object.fromEntries((m.internetMessageHeaders || []).map((h) => [String(h.name||"").toLowerCase(), h.value || ""])) }));
 }
 async function msGetFullMessage(store, user, id) {
   const m = await graphReq(store, user, "GET", `https://graph.microsoft.com/v1.0/me/messages/${encodeURIComponent(id)}?$select=id,conversationId,from,subject,internetMessageId,body`);
@@ -698,15 +698,15 @@ async function aiSuggestReply(user, msg) {
 }
 
 async function unreadMessages(store, user) {
-  const list = await googleGet(store, user, "https://gmail.googleapis.com/gmail/v1/users/me/messages?maxResults=25&q=" + encodeURIComponent("is:unread"));
+  const list = await googleGet(store, user, "https://gmail.googleapis.com/gmail/v1/users/me/messages?maxResults=50&q=" + encodeURIComponent("is:unread -in:spam -in:trash"));
   const msgs = await Promise.all((list.messages || []).map((m) =>
-    googleGet(store, user, `https://gmail.googleapis.com/gmail/v1/users/me/messages/${m.id}?format=metadata&metadataHeaders=From&metadataHeaders=Subject&metadataHeaders=Date`).catch(() => null)
+    googleGet(store, user, `https://gmail.googleapis.com/gmail/v1/users/me/messages/${m.id}?format=metadata&metadataHeaders=From&metadataHeaders=Subject&metadataHeaders=Date&metadataHeaders=List-Unsubscribe&metadataHeaders=Precedence&metadataHeaders=X-Campaign&metadataHeaders=X-Mailer&metadataHeaders=List-Id`).catch(() => null)
   ));
   const out = [];
   for (const msg of msgs) {
     if (!msg) continue;
     const headers = Object.fromEntries((msg.payload?.headers || []).map((h) => [h.name, h.value]));
-    out.push({ id: msg.id, from: headers.From || "", subject: headers.Subject || "(no subject)", date: headers.Date || "", unread: true, snippet: msg.snippet || "" });
+    out.push({ id: msg.id, from: headers.From || "", subject: headers.Subject || "(no subject)", date: headers.Date || "", unread: true, snippet: msg.snippet || "", labels: msg.labelIds || [], headers: Object.fromEntries(Object.entries(headers).map(([k,v]) => [k.toLowerCase(), v])) });
   }
   return out;
 }
@@ -1429,7 +1429,7 @@ async function runPushCheck(store) {
         for (const m of unread) {
           if (sentCount >= 5) break;
           if (user.notified_emails[m.id]) continue;
-          if (AUTOMATED_FROM.test(m.from || "")) { user.notified_emails[m.id] = stamp(); continue; }
+          if ((hidePromoOn(user) && isPromoMail(user, m)) || AUTOMATED_FROM.test(m.from || "")) { user.notified_emails[m.id] = stamp(); continue; }
           if ((user.flow_done || []).includes(m.id)) { user.notified_emails[m.id] = stamp(); continue; }
           const arrived = m.date ? new Date(m.date).getTime() : now;
           if (isFinite(arrived) && now - arrived > FRESH_MS) { user.notified_emails[m.id] = stamp(); continue; }
@@ -1510,15 +1510,15 @@ async function monthEvents(store, user, y, mo) {
   return byDay;
 }
 async function inboxHighlights(store, user) {
-  const list = await googleGet(store, user, "https://gmail.googleapis.com/gmail/v1/users/me/messages?maxResults=25&q=" + encodeURIComponent("in:inbox is:unread"));
+  const list = await googleGet(store, user, "https://gmail.googleapis.com/gmail/v1/users/me/messages?maxResults=50&q=" + encodeURIComponent("in:inbox is:unread -in:spam -in:trash"));
   const msgs = await Promise.all((list.messages || []).map((m) =>
-    googleGet(store, user, `https://gmail.googleapis.com/gmail/v1/users/me/messages/${m.id}?format=metadata&metadataHeaders=From&metadataHeaders=Subject&metadataHeaders=Date`).catch(() => null)
+    googleGet(store, user, `https://gmail.googleapis.com/gmail/v1/users/me/messages/${m.id}?format=metadata&metadataHeaders=From&metadataHeaders=Subject&metadataHeaders=Date&metadataHeaders=List-Unsubscribe&metadataHeaders=Precedence&metadataHeaders=X-Campaign&metadataHeaders=X-Mailer&metadataHeaders=List-Id`).catch(() => null)
   ));
   const out = [];
   for (const msg of msgs) {
     if (!msg) continue;
     const headers = Object.fromEntries((msg.payload?.headers || []).map((h) => [h.name, h.value]));
-    out.push({ id: msg.id, from: headers.From || "", subject: headers.Subject || "(no subject)", date: headers.Date || "", unread: (msg.labelIds || []).includes("UNREAD"), snippet: msg.snippet || "" });
+    out.push({ id: msg.id, from: headers.From || "", subject: headers.Subject || "(no subject)", date: headers.Date || "", unread: (msg.labelIds || []).includes("UNREAD"), snippet: msg.snippet || "", labels: msg.labelIds || [], headers: Object.fromEntries(Object.entries(headers).map(([k,v]) => [k.toLowerCase(), v])) });
   }
   return out;
 }
@@ -1725,6 +1725,50 @@ async function autoAddShowing(store, user, parsed) {
 // showings skip the queue entirely and land as status "auto_added".
 const AUTOMATED_FROM = /(clickcontracts|northstarmls|zillow|realtor\.com|render\.com|facebook|instagram|mailchimp|constantcontact|noreply|no-reply|do-not-reply|donotreply|notifications@|alerts@|mailer-daemon)/i;
 
+// ---------- promotional / bulk email filter ----------
+// Ads, newsletters, social digests, and sign-in codes are not "emails that
+// need you". Real people and important real-estate automation always stay.
+function hidePromoOn(user) { return !user || !user.prefs || user.prefs.hide_promo_email !== false; }
+function mailAddress(from) { const m = String(from || "").match(/<([^>]+)>/) || String(from || "").match(/[\w.+-]+@[\w.-]+/); return (m ? (m[1] || m[0]) : "").trim().toLowerCase(); }
+function isPromoMail(user, m) {
+  if (!m) return false;
+  const from = String(m.from || ""), subject = String(m.subject || m.title || ""), snippet = String(m.snippet || "");
+  const text = `${subject} ${snippet}`, addr = mailAddress(from), domain = addr.split("@")[1] || "", local = addr.split("@")[0] || "";
+  const labels = m.labels || m.labelIds || [], headers = m.headers || {};
+  const known = (user && user.contacts || []).some((c) => c.email && String(c.email).toLowerCase() === addr && addr);
+  const invite = m.hasIcs || /^(accepted|declined|tentative|invitation|invite):/i.test(subject) || /calendar invite|meeting invitation/i.test(text);
+  const leadAlert = /(zillow|realtor\.com|homes\.com|followupboss|sierrainteractive|northernmnre)/i.test(`${from} ${domain}`) && /(new lead|lead alert|inquiry|interested|asked about|tour|showing|contact|message from|buyer)/i.test(text);
+  const importantAuto = /(showingtime|firstamerican|clickcontracts|docusign|dotloop|skyslope|northstarmls|followupboss)/i.test(`${from} ${domain}`) ||
+    /(title company|closing|settlement|earnest|wire instructions|feedback requested|showing confirmed|document.*(completed|signed)|signature|purchase agreement|inspection (deadline|contingency))/i.test(text) && /(title|closing|showingtime|clickcontracts|first american)/i.test(`${from} ${subject}`) ||
+    leadAlert || invite;
+  const lenderTitle = /(title|escrow|mortgage|lending|bank|credit union|fairway|citywidehm|usbank|wellsfargo)/i.test(domain) && /(closing|loan|appraisal|underwriting|clear to close|wire|document|deadline|rate lock)/i.test(text);
+  if (known || invite || importantAuto || lenderTitle) return false;
+  if (labels.some((l) => ["SPAM", "TRASH", "CATEGORY_PROMOTIONS", "CATEGORY_SOCIAL", "CATEGORY_FORUMS"].includes(l))) return true;
+  // Sign-in / verification codes: useful for 5 minutes, never a to-do.
+  if (/\b(one-time|verification|sign-in|login|security) code\b|\bcode expires\b/i.test(text) || /(^|\.)whop\.com$/i.test(domain)) return true;
+  const promoSender = /(linkedin\.com|renowned|ratemyagent|starlink|mailchimp|constantcontact|sendgrid|hubspot|marketo|pardot)/i.test(`${from} ${domain}`) ||
+    (/nar\.realtor|realtor\.org|national association/i.test(`${from} ${domain}`) && !/(invoice|dues|membership.*(due|renew)|license|ce credit)/i.test(text)) ||
+    (/upwork\.com/i.test(domain) && /(welcome to upwork|visa was added|financial account|jobs you may|recommended|digest|newsletter)/i.test(text));
+  if (promoSender) return true;
+  const bulkHeader = !!headers["list-unsubscribe"] || !!headers["list-id"] || /bulk|list|junk/i.test(headers["precedence"] || "") || !!headers["x-campaign"];
+  const noReply = /(no-?reply|do-?not-?reply|notifications?@|alerts?@|newsletter@|marketing@|updates?@|digest@)/i.test(addr);
+  const marketing = /(% off|sale ends|limited time|shop now|order by|webinar|newsletter|weekly digest|daily digest|you have \d+ new invit|recently posted|influencer campaign|tips and tricks|exclusive offer|free trial|upgrade now|don't miss|last chance)/i.test(text);
+  const personalDomain = /^(gmail|googlemail|yahoo|outlook|hotmail|live|icloud|me|aol|protonmail|proton)\./i.test(domain);
+  const looksPerson = personalDomain || (!noReply && !bulkHeader && /^[a-z]+[._-][a-z]+$/i.test(local));
+  if (looksPerson && !marketing) return false;
+  if (labels.includes("CATEGORY_UPDATES")) return true;
+  if (bulkHeader && (noReply || marketing || labels.length)) return true;
+  if (marketing && (noReply || bulkHeader || !looksPerson)) return true;
+  return false;
+}
+function filterPromoMail(user, list) {
+  const all = Array.isArray(list) ? list : [];
+  if (!hidePromoOn(user)) return { visible: all, hidden: 0 };
+  const visible = all.filter((m) => !isPromoMail(user, m));
+  return { visible, hidden: all.length - visible.length };
+}
+function promoHiddenNote(hidden) { return hidden > 0 ? `<p class="muted">${hidden} promotional email${hidden === 1 ? "" : "s"} hidden. Real people, leads, showings, and closing mail still show. Change this in Settings.</p>` : ""; }
+
 // ---------- email intel: what is this email, what does it want ----------
 // Deterministic, no AI key needed. Every card gets a category, a plain
 // summary (snippet first, subject-based fallback, never blank), the action
@@ -1787,12 +1831,12 @@ async function emailEventCandidates(store, user) {
   let fetchBody = async () => "";
   if (providerFor(user, "mail") === "microsoft") {
     const since = new Date(now.getTime() - 7 * 24 * 3600 * 1000).toISOString();
-    const sel = "$select=id,from,subject,bodyPreview,receivedDateTime,hasAttachments";
+    const sel = "$select=id,from,subject,bodyPreview,receivedDateTime,hasAttachments,inferenceClassification,internetMessageHeaders";
     const recent = await graphReq(store, user, "GET", "https://graph.microsoft.com/v1.0/me/mailFolders/inbox/messages?$top=50&$orderby=" + encodeURIComponent("receivedDateTime desc") + "&" + sel + "&$filter=" + encodeURIComponent(`receivedDateTime ge ${since}`)).catch(() => ({ value: [] }));
     const stSearch = await graphReq(store, user, "GET", "https://graph.microsoft.com/v1.0/me/messages?$search=" + encodeURIComponent('"YOUR SHOWING CONFIRMED"') + "&$top=25&" + sel, null, { ConsistencyLevel: "eventual" }).catch(() => ({ value: [] }));
     const inspSearch = await graphReq(store, user, "GET", "https://graph.microsoft.com/v1.0/me/messages?$search=" + encodeURIComponent('"inspection deadline" OR "inspection contingency" OR "final acceptance"') + "&$top=25&" + sel, null, { ConsistencyLevel: "eventual" }).catch(() => ({ value: [] }));
     for (const m of [...(recent.value || []), ...(stSearch.value || []), ...(inspSearch.value || [])]) {
-      if (!known.has(m.id)) freshById.set(m.id, { id: m.id, from: msFrom(m), subject: m.subject || "", snippet: m.bodyPreview || "", hasIcs: !!m.hasAttachments });
+      if (!known.has(m.id)) freshById.set(m.id, { id: m.id, from: msFrom(m), subject: m.subject || "", snippet: m.bodyPreview || "", hasIcs: !!m.hasAttachments, labels: m.inferenceClassification === "other" ? ["CATEGORY_PROMOTIONS"] : [], headers: Object.fromEntries((m.internetMessageHeaders || []).map((h) => [String(h.name||"").toLowerCase(), h.value || ""])) });
     }
     fetchBody = async (id) => { const full = await msGetFullMessage(store, user, id).catch(() => null); return full ? full.body : ""; };
   } else {
@@ -1801,18 +1845,19 @@ async function emailEventCandidates(store, user) {
     const inspList = await googleGet(store, user, "https://gmail.googleapis.com/gmail/v1/users/me/messages?maxResults=25&q=" + encodeURIComponent('("inspection deadline" OR "inspection contingency" OR "final acceptance") newer_than:7d')).catch(() => ({ messages: [] }));
     const fresh = [...(list.messages || []), ...(stList.messages || []), ...(inspList.messages || [])].filter((m) => !known.has(m.id));
     const msgs = await Promise.all(fresh.map((m) =>
-      googleGet(store, user, `https://gmail.googleapis.com/gmail/v1/users/me/messages/${m.id}?format=metadata&metadataHeaders=From&metadataHeaders=Subject`)
+      googleGet(store, user, `https://gmail.googleapis.com/gmail/v1/users/me/messages/${m.id}?format=metadata&metadataHeaders=From&metadataHeaders=Subject&metadataHeaders=List-Unsubscribe&metadataHeaders=Precedence&metadataHeaders=List-Id`)
         .then((msg) => ({ id: m.id, msg }))
         .catch(() => null)
     ));
     for (const entry of msgs) {
       if (!entry) continue;
       const headers = Object.fromEntries((entry.msg.payload?.headers || []).map((h) => [h.name, h.value]));
-      freshById.set(entry.id, { id: entry.id, from: headers.From || "", subject: headers.Subject || "", snippet: entry.msg.snippet || "", hasIcs: JSON.stringify(entry.msg.payload || {}).includes(".ics") });
+      freshById.set(entry.id, { id: entry.id, from: headers.From || "", subject: headers.Subject || "", snippet: entry.msg.snippet || "", hasIcs: JSON.stringify(entry.msg.payload || {}).includes(".ics"), labels: entry.msg.labelIds || [], headers: Object.fromEntries(Object.entries(headers).map(([k,v]) => [k.toLowerCase(), v])) });
     }
     fetchBody = async (id) => { const full = await googleGet(store, user, `https://gmail.googleapis.com/gmail/v1/users/me/messages/${id}?format=full`).catch(() => null); return full ? extractTextBody(full) : ""; };
   }
   for (const entry of [...freshById.values()]) {
+    if (hidePromoOn(user) && isPromoMail(user, entry)) continue;
     const m = { id: entry.id };
     const subject = entry.subject;
     const from = entry.from;
@@ -2866,6 +2911,7 @@ const server = http.createServer(async (req, res) => {
       user.prefs.overlap_warnings_optin = !!body.get("overlap_warnings_optin"); delete user.prefs.overlap_warnings;
       user.prefs.inspection_calendar = !!body.get("inspection_calendar");
       user.prefs.client_info_check = !!body.get("client_info_check");
+      user.prefs.hide_promo_email = !!body.get("hide_promo_email"); user.scan_cache = null;
       const splitV = parseFloat(body.get("split_pct")); if (isFinite(splitV) && splitV >= 0 && splitV <= 100) user.prefs.split_pct = splitV;
       const rateV = parseFloat(body.get("commission_rate")); if (isFinite(rateV) && rateV >= 0 && rateV <= 100) user.prefs.commission_rate = rateV;
       user.prefs.ai_model = body.get("ai_model") === "smart" ? "smart" : "fast";
@@ -3576,7 +3622,7 @@ const server = http.createServer(async (req, res) => {
       }
       const doneIdSet = new Set(user.flow_done || []);
       const snoozeIds = snoozeIdSet(user);
-      for (const m of emails.filter((e) => e.unread && !doneIdSet.has(e.id) && !snoozeIds.has(e.id) && !AUTOMATED_FROM.test(e.from)).slice(0, 10)) {
+      for (const m of filterPromoMail(user, emails).visible.filter((e) => e.unread && !doneIdSet.has(e.id) && !snoozeIds.has(e.id) && !AUTOMATED_FROM.test(e.from)).slice(0, 10)) {
         notes.push({ href: `/app/emails#mail-${esc(m.id)}`, src: "Email", fp: `mail:${m.id}`, when: fmtMailDate(m.date), title: `New email from ${senderName(m.from)}`, sub: m.subject, kind: "email", view: mailViewLink(user, m.id) });
       }
       const clearedSet = new Set(Array.isArray(user.cleared_notifications) ? user.cleared_notifications : []);
@@ -3707,7 +3753,7 @@ const server = http.createServer(async (req, res) => {
         const pendEmails = user.pending_emails || [];
         const doneSetB = new Set(user.flow_done || []);
         const snoozeB = snoozeIdSet(user);
-        const unread = emails.filter((m) => m.unread && !doneSetB.has(m.id) && !snoozeB.has(m.id));
+        const briefMail = filterPromoMail(user, emails); const unread = briefMail.visible.filter((m) => m.unread && !doneSetB.has(m.id) && !snoozeB.has(m.id));
         const importantAuto = /(followupboss|zillow|realtor\.com|homes\.com|clickcontracts|docusign|title|closing|showingtime)/i;
         const needMail = [...unread.filter((m) => !AUTOMATED_FROM.test(m.from)), ...unread.filter((m) => AUTOMATED_FROM.test(m.from) && importantAuto.test(m.from + " " + m.subject))].slice(0, 8);
         const needCount = needMail.length + candidates.length + newLeadsList.length + leadSugs.length + clientFlags.length + pendEmails.length + inspSugs.length + dueNow.length;
@@ -3771,7 +3817,7 @@ const server = http.createServer(async (req, res) => {
         <h2>Needs you</h2>
         ${needsHtml || `<p class="muted">Nothing waiting on you. Nice.</p>`}
         <h2>Email to look at</h2>
-        ${mailOn ? (needMail.length ? needMail.map((m) => listCard(`/app/emails#mail-${m.id}`, `${senderName(m.from)}`, m.subject)).join("") + `<p><a class="btn" href="/app/flow">Work through unread emails</a></p>` : `<p class="muted">No unread email needs you right now.</p>`) : connectCard(...CONNECT_MAIL)}
+        ${mailOn ? (needMail.length ? needMail.map((m) => listCard(`/app/emails#mail-${m.id}`, `${senderName(m.from)}`, m.subject)).join("") + `<p><a class="btn" href="/app/flow">Work through unread emails</a></p>` : `<p class="muted">No unread email needs you right now.</p>`) + promoHiddenNote(briefMail.hidden) : connectCard(...CONNECT_MAIL)}
         ${tomorrowHtml}
         <p class="muted">Want the full picture? <a href="/app/calendar">Calendar</a> · <a href="/app/emails">Emails</a> · <a href="/app/leads">Leads</a> · <a href="/app/notifications">Notifications</a></p>
       `));
@@ -3811,8 +3857,8 @@ const server = http.createServer(async (req, res) => {
       if (url.pathname === "/app/emails") {
         const skipSet = snoozeIdSet(user);
         const doneSet = new Set(user.flow_done || []);
-        const activeMail = emails.filter((m) => m.unread && !doneSet.has(m.id) && !skipSet.has(m.id));
-        const skippedMail = emails.filter((m) => m.unread && !doneSet.has(m.id) && skipSet.has(m.id));
+        const pageMail = filterPromoMail(user, emails); const activeMail = pageMail.visible.filter((m) => m.unread && !doneSet.has(m.id) && !skipSet.has(m.id));
+        const skippedMail = pageMail.visible.filter((m) => m.unread && !doneSet.has(m.id) && skipSet.has(m.id));
         return sendApp(page("Emails", `
         ${head("Emails")}
         ${serviceConnected(user, "mail") ? "" : connectCard(...CONNECT_MAIL)}
@@ -3822,7 +3868,7 @@ const server = http.createServer(async (req, res) => {
         <p class="muted">Found in your email and not on your calendar. These stay here until you answer each one.</p>
         ${candidates.map((c) => { const ci = mailIntel({ subject: c.title, from: c.from, snippet: c.snippet || "" }, c); return `<div class="card" id="cand-${esc(c.id)}"><strong>${esc(plain(c.title))}</strong><br><span class="muted">${esc(c.label)} · from ${esc(senderName(c.from))}</span>${mailIntelHtml(ci)}<div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px"><form method="post" action="/api/calendar/add" data-done="Added to your calendar" style="margin:0"><input type="hidden" name="cid" value="${esc(c.id)}"><input type="hidden" name="title" value="${esc(c.title)}"><input type="hidden" name="date" value="${esc(c.date)}"><input type="hidden" name="time" value="${esc(c.time)}"><button class="btn primary" type="submit">Add to calendar</button></form><form method="post" action="/api/calendar/dismiss" data-done="Dismissed" style="margin:0"><input type="hidden" name="cid" value="${esc(c.id)}"><button class="btn" type="submit">No, not an event</button></form></div></div>`; }).join("")}` : `<p class="muted">Nothing waiting on your answer.</p>`}
         <h2>Your unread email, explained</h2><p class="muted">Each card says what the email is, what it wants, and any date, address, or deadline found in it. Scheduling emails get an Add to calendar button.</p>
-        <p class="muted">Unread only. Skip shelves an email for 12 hours, then it comes back if it is still unread. Mark as read, or sending a reply, takes it off this list for good.</p>
+        <p class="muted">Unread only. Skip shelves an email for 12 hours, then it comes back if it is still unread. Mark as read, or sending a reply, takes it off this list for good.</p>${promoHiddenNote(pageMail.hidden)}
         ${!user.ai_key ? `<div class="card"><strong>Connect Claude to get suggested replies and email summaries.</strong><br><span class="muted">Connect your Claude account with an API key and both switch on.</span><br>${connectButtons("ai")}</div>` : ""}
         ${activeMail.length ? activeMail.map((m) => {
           const s = (user.suggestions || {})[m.id];
@@ -4199,7 +4245,8 @@ const server = http.createServer(async (req, res) => {
           <label><input type="checkbox" name="push_emails"${chk(prefs.push_emails)}> New emails from real people</label><br>
           <label><input type="checkbox" name="push_followups"${chk(prefs.push_followups)}> Follow-up reminders, when a follow-up comes due</label><br>
           <label><input type="checkbox" name="push_candidates"${chk(prefs.push_candidates)}> Emails that need your answer</label><br>
-          <label><input type="checkbox" name="overlap_warnings_optin"${prefs.overlap_warnings_optin === true ? " checked" : ""}> Warn me about overlapping events</label><br><span class="muted">Off unless you turn it on. When on, the home screen and Daily Brief point out events that overlap today.</span>
+          <label><input type="checkbox" name="overlap_warnings_optin"${prefs.overlap_warnings_optin === true ? " checked" : ""}> Warn me about overlapping events</label><br><span class="muted">Off unless you turn it on. When on, the home screen and Daily Brief point out events that overlap today.</span><br>
+          <label><input type="checkbox" name="hide_promo_email"${prefs.hide_promo_email !== false ? " checked" : ""}> Hide promotional and bulk email</label><br><span class="muted">On by default. Promotions, social digests, newsletters, ads, and sign-in codes stay out of Emails, the bell, Daily Brief, and push. Real people, new leads, ShowingTime, title, and closing mail always show. Turn it off to see everything.</span>
           </div>
           <h2>Inspection deadlines</h2>
           <div class="card">
@@ -4342,7 +4389,7 @@ const server = http.createServer(async (req, res) => {
 
       if (url.pathname === "/app/flow") {
         let unread = [], flowError = "";
-        try { unread = await mailUnread(store, user); } catch (e) { flowError = String(e.message || e); }
+        let promoHidden = 0; try { const rawUnread = await mailUnread(store, user); const filtered = filterPromoMail(user, rawUnread); unread = filtered.visible; promoHidden = filtered.hidden; } catch (e) { flowError = String(e.message || e); }
         const skips = activeSnoozes(user);
         const skipIds = new Set(skips.map((s) => s.id));
         const doneIds = user.flow_done || [];
@@ -4354,7 +4401,7 @@ const server = http.createServer(async (req, res) => {
         } else if (flowError) {
           inner = `<div class="card"><strong>Could not load your unread email.</strong><br><span class="muted">Give it a moment and refresh. If it keeps happening, check the Connections page.</span></div>`;
         } else if (!unread.length) {
-          inner = `<div class="card"><strong>Inbox clear.</strong><br><span class="muted">No unread emails. Nice work.</span></div>`;
+          inner = `<div class="card"><strong>Inbox clear.</strong><br><span class="muted">No unread emails need you. Nice work.</span>${promoHiddenNote(promoHidden)}</div>`;
         } else if (!queue.length) {
           inner = `<div class="card"><strong>That is everything.</strong><br><span class="muted">You have opened and dealt with every unread email in this pass${handledHere ? ` (${handledHere} handled)` : ""}${skips.length ? `, with ${skips.length} skipped` : ""}. Anything still marked unread in Gmail catches up shortly.</span>${skips.length ? `<br><form class="inline" method="post" action="/api/flow/reset"><button class="btn" type="submit">Review the skipped ones</button></form>` : ""}</div>`;
         } else {
@@ -4388,7 +4435,7 @@ const server = http.createServer(async (req, res) => {
           const flowIntel = mailIntel({ ...cur, snippet: sumText || cur.snippet || (full && full.body ? full.body.slice(0, 600) : "") }, (user.candidates || []).find((c) => c.id === cur.id && c.status === "pending"));
           const flowCal = flowIntel.scheduling && flowIntel.date ? `<form class="inline" method="post" action="/api/calendar/add" data-done="Added to your calendar"><input type="hidden" name="cid" value="${esc(cur.id)}"><input type="hidden" name="title" value="${esc(plain(cur.subject))}"><input type="hidden" name="date" value="${esc(flowIntel.date)}"><input type="hidden" name="time" value="${esc(flowIntel.time)}"><button class="btn primary" type="submit">Add to calendar${flowIntel.whenLabel ? ` (${esc(flowIntel.whenLabel)})` : ""}</button></form>` : "";
           inner = `
-        <p class="muted">${queue.length === 1 ? "Last email in this pass" : `${queue.length} to go in this pass`} · ${unread.length} unread total</p>
+        <p class="muted">${queue.length === 1 ? "Last email in this pass" : `${queue.length} to go in this pass`} · ${unread.length} unread total</p>${promoHiddenNote(promoHidden)}
         <div class="card"><strong>${esc(cur.subject)}</strong><br><span class="muted">From ${esc(senderName(cur.from))}${fmtMailDate(cur.date) ? ` · ${esc(fmtMailDate(cur.date))}` : ""}</span>
         ${mailIntelHtml(flowIntel)}${flowCal}
         ${bodyHtml}</div>
