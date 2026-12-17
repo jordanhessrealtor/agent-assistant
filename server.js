@@ -247,6 +247,9 @@ function page(title, body) {
   .forecast { border-left: 4px solid #c9a227; }
   .forecast .nowline { font-weight: 700; color: #8a6d00; }
   .tile.wide { grid-column: span 2; text-align: center; }
+  .mailpill { display:inline-block; padding:2px 10px; border-radius:999px; background:#0a1f3c; color:#fff; font-size:0.78rem; font-weight:700; margin-right:6px; }
+  .mailpill.hot { background:#b3261e; } .mailpill.gold { background:#c9a227; color:#1c2430; } .mailpill.soft { background:#efe6d0; color:#5c4d1f; }
+  .mailwhat { margin-top:8px; } .mailaction { margin-top:6px; font-weight:600; } .mailfacts { margin-top:4px; font-size:0.92rem; opacity:0.85; }
   .mailbody { white-space: pre-wrap; overflow-wrap: anywhere; word-break: break-word; min-width: 0; margin-top: 10px; font-size: 0.95rem; }
   details { margin-top: 8px; } details summary { cursor: pointer; }
   .logo-hero { width: 110px; height: 110px; border-radius: 26px; }
@@ -527,8 +530,8 @@ function htmlToText(html) {
 }
 async function msMailList(store, user, unreadOnly) {
   const filter = unreadOnly ? "&$filter=" + encodeURIComponent("isRead eq false") : "";
-  const data = await graphReq(store, user, "GET", `https://graph.microsoft.com/v1.0/me/mailFolders/inbox/messages?$top=25&$orderby=${encodeURIComponent("receivedDateTime desc")}&$select=id,from,subject,receivedDateTime,isRead${filter}`);
-  return (data.value || []).map((m) => ({ id: m.id, from: msFrom(m), subject: m.subject || "(no subject)", date: m.receivedDateTime || "", unread: m.isRead === false }));
+  const data = await graphReq(store, user, "GET", `https://graph.microsoft.com/v1.0/me/mailFolders/inbox/messages?$top=25&$orderby=${encodeURIComponent("receivedDateTime desc")}&$select=id,from,subject,receivedDateTime,isRead,bodyPreview${filter}`);
+  return (data.value || []).map((m) => ({ id: m.id, from: msFrom(m), subject: m.subject || "(no subject)", date: m.receivedDateTime || "", unread: m.isRead === false, snippet: m.bodyPreview || "" }));
 }
 async function msGetFullMessage(store, user, id) {
   const m = await graphReq(store, user, "GET", `https://graph.microsoft.com/v1.0/me/messages/${encodeURIComponent(id)}?$select=id,conversationId,from,subject,internetMessageId,body`);
@@ -703,7 +706,7 @@ async function unreadMessages(store, user) {
   for (const msg of msgs) {
     if (!msg) continue;
     const headers = Object.fromEntries((msg.payload?.headers || []).map((h) => [h.name, h.value]));
-    out.push({ id: msg.id, from: headers.From || "", subject: headers.Subject || "(no subject)", date: headers.Date || "" });
+    out.push({ id: msg.id, from: headers.From || "", subject: headers.Subject || "(no subject)", date: headers.Date || "", unread: true, snippet: msg.snippet || "" });
   }
   return out;
 }
@@ -1515,7 +1518,7 @@ async function inboxHighlights(store, user) {
   for (const msg of msgs) {
     if (!msg) continue;
     const headers = Object.fromEntries((msg.payload?.headers || []).map((h) => [h.name, h.value]));
-    out.push({ id: msg.id, from: headers.From || "", subject: headers.Subject || "(no subject)", date: headers.Date || "", unread: (msg.labelIds || []).includes("UNREAD") });
+    out.push({ id: msg.id, from: headers.From || "", subject: headers.Subject || "(no subject)", date: headers.Date || "", unread: (msg.labelIds || []).includes("UNREAD"), snippet: msg.snippet || "" });
   }
   return out;
 }
@@ -1721,6 +1724,57 @@ async function autoAddShowing(store, user, parsed) {
 // "dismissed"). Answered ones never resurface. ShowingTime confirmed
 // showings skip the queue entirely and land as status "auto_added".
 const AUTOMATED_FROM = /(clickcontracts|northstarmls|zillow|realtor\.com|render\.com|facebook|instagram|mailchimp|constantcontact|noreply|no-reply|do-not-reply|donotreply|notifications@|alerts@|mailer-daemon)/i;
+
+// ---------- email intel: what is this email, what does it want ----------
+// Deterministic, no AI key needed. Every card gets a category, a plain
+// summary (snippet first, subject-based fallback, never blank), the action
+// it is asking for, and any proposed date/time/address/person found.
+function mailIntel(m, cand) {
+  const subject = plain(m.subject || m.title || "");
+  const snippet = plain(m.snippet || (cand && cand.snippet) || "");
+  const from = m.from || "";
+  const text = `${subject} ${snippet}`;
+  const low = text.toLowerCase();
+  const sender = plain(from).split("<")[0].trim() || plain(from).replace(/<[^>]*>/g, "").trim() || "someone";
+  let category = "Needs reply", pill = "soft", action = "Read it and reply if it needs you.";
+  const schedAsk = /(would .{0,40} work|does .{0,40} work|how about|are you (free|available)|can (we|you) (meet|talk|call|tour|show)|let'?s (meet|schedule|get together)|schedule|reschedule|appointment|invite|invitation)/i.test(text);
+  if (/showing|tour|walkthrough|open house/i.test(text)) { category = "Showing"; pill = "gold"; action = /confirmed/i.test(text) ? "Showing is confirmed. Check the time and address below." : "Trying to schedule a showing. Confirm or propose another time."; }
+  else if (/closing|signing|settlement|title company|wire|earnest/i.test(text)) { category = "Closing"; pill = "hot"; action = "Closing related. Check the date, time, and anything you must bring or sign."; }
+  else if (/inspection|appraisal|well test|septic/i.test(text)) { category = "Inspection"; pill = "gold"; action = /deadline|contingency|due/i.test(text) ? "Inspection deadline in here. Note the due date below." : "Inspection related. Check who is scheduling it and by when."; }
+  else if (/(zillow|realtor\.com|homes\.com|followupboss)/i.test(`${from} ${subject}`) || /new lead|lead alert|inquiry|interested in|asked about/i.test(text)) { category = "New lead"; pill = "hot"; action = "New lead. Reach out fast, then check the Leads page."; }
+  else if (/sign|signature|docusign|clickcontracts|dotloop|skyslope|document|agreement|amendment|addendum|offer|purchase agreement/i.test(text)) { category = "Document"; pill = "gold"; action = /please sign|signature (needed|requested|required)|awaiting.*sign/i.test(text) ? "A signature is being asked for. Open it and check who still needs to sign." : "Document or offer update. Check what changed and who signed."; }
+  else if (/deadline|due (by|on)|expires|expiring|final acceptance/i.test(text)) { category = "Deadline"; pill = "hot"; action = "There is a deadline in here. Note the date below."; }
+  else if (/invoice|payment|paid|receipt|bill|balance due/i.test(text)) { category = "Money"; pill = "soft"; action = "Money related. Check the amount and due date."; }
+  else if (schedAsk) { category = "Meeting / call"; pill = "gold"; action = "Trying to schedule a meeting or call. Confirm the time or propose another."; }
+  else if (AUTOMATED_FROM.test(from)) { category = "FYI"; pill = "soft"; action = "Automated update. Skim it, mark read if nothing is needed."; }
+  // proposed date/time: candidate wins (already validated), else parse text
+  let whenLabel = "", date = "", time = "";
+  if (cand && cand.date) { date = cand.date; time = cand.time || ""; whenLabel = cand.label || date; }
+  else {
+    const when = parseCandidateDate(text, new Date());
+    if (when) {
+      date = `${when.year}-${String(when.month + 1).padStart(2, "0")}-${String(when.day).padStart(2, "0")}`;
+      time = when.hh === null ? "" : `${String(when.hh).padStart(2, "0")}:${String(when.mm).padStart(2, "0")}`;
+      whenLabel = new Date(when.year, when.month, when.day).toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric" }) + (when.hh === null ? "" : ` at ${when.hh % 12 || 12}:${String(when.mm).padStart(2, "0")} ${when.hh >= 12 ? "PM" : "AM"}`);
+      if (schedAsk && category === "Needs reply") { category = "Meeting / call"; pill = "gold"; }
+      if (schedAsk || ["Showing", "Closing", "Inspection", "Meeting / call"].includes(category)) action = `Trying to schedule: ${whenLabel}. ` + action;
+    }
+  }
+  if (cand && cand.date) action = `Trying to schedule: ${whenLabel}. It is not on your calendar yet.`;
+  const addrM = text.match(/\b\d{1,6}(?:\s+(?:NW|NE|SW|SE|N|S|E|W))?(?:\s+[A-Z0-9][A-Za-z0-9.'-]*){0,4}?\s+(?:Road|Rd|Street|St|Avenue|Ave|Lane|Ln|Drive|Dr|Court|Ct|Trail|Highway|Hwy|Boulevard|Blvd|Place|Pl|Way)\b/);
+  const address = addrM ? addrM[0].trim() : "";
+  const personM = text.match(/(?:[Bb]uyer|[Cc]lient|[Ll]ead|[Nn]ame)[:\s]+([A-Z][a-z]+(?:\s+[A-Z][a-z]+){1,2})/);
+  const person = personM ? personM[1] : "";
+  const moneyM = text.match(/\$[\d,]+(?:\.\d{2})?/);
+  let summary = snippet.replace(/\s+/g, " ").trim();
+  if (summary.length > 240) summary = summary.slice(0, 237).trim() + "...";
+  if (!summary) summary = `${category} email from ${sender}${subject ? `: ${subject}` : ""}. Open it in the flow to read the full message.`;
+  const facts = [whenLabel ? `🗓 ${whenLabel}` : "", address ? `📍 ${address}` : "", person ? `👤 ${person}` : "", moneyM ? moneyM[0] : ""].filter(Boolean);
+  return { category, pill, summary, action, facts, date, time, whenLabel, address, scheduling: !!(date && (schedAsk || cand || ["Showing", "Closing", "Inspection", "Meeting / call"].includes(category))) };
+}
+function mailIntelHtml(intel) {
+  return `<div><span class="mailpill ${intel.pill}">${esc(intel.category)}</span></div><div class="mailwhat">${esc(intel.summary)}</div><div class="mailaction">${esc(intel.action)}</div>${intel.facts.length ? `<div class="mailfacts">${intel.facts.map(esc).join(" · ")}</div>` : ""}`;
+}
 const CONFIRM_SUBJECT = /^(re:\s*)?(confirmed|confirmation|receipt|invoice|payment received|booking confirmed|order confirmed)/i;
 async function emailEventCandidates(store, user) {
   user.candidates = user.candidates || [];
@@ -1854,6 +1908,7 @@ async function emailEventCandidates(store, user) {
       date: `${when.year}-${mm}-${dd}`,
       time: when.hh === null ? "" : `${String(when.hh).padStart(2, "0")}:${String(when.mm).padStart(2, "0")}`,
       label: new Date(when.year, when.month, when.day).toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric" }) + (when.hh === null ? "" : ` at ${when.hh % 12 || 12}:${String(when.mm).padStart(2, "0")} ${when.hh >= 12 ? "PM" : "AM"}`),
+      snippet: entry.snippet || "",
     });
     changed = true;
   }
@@ -3765,10 +3820,8 @@ const server = http.createServer(async (req, res) => {
         <p><a class="btn primary" href="/app/flow" style="display:block;text-align:center;text-decoration:none">Work through unread emails, one at a time</a></p>
         ${candidates.length ? `<h2>Needs your answer</h2>
         <p class="muted">Found in your email and not on your calendar. These stay here until you answer each one.</p>
-        ${candidates.map((c) => `<div class="card" id="cand-${esc(c.id)}"><strong>${esc(plain(c.title))}</strong><br><span class="muted">${esc(c.label)} · from ${esc(c.from)}</span><br>
-          <form class="inline" method="post" action="/api/calendar/add" data-done="Added to your calendar"><input type="hidden" name="cid" value="${esc(c.id)}"><input type="hidden" name="title" value="${esc(c.title)}"><input type="hidden" name="date" value="${esc(c.date)}"><input type="hidden" name="time" value="${esc(c.time)}"><button class="btn primary" type="submit">Add to calendar</button></form>
-          <form class="inline" method="post" action="/api/calendar/dismiss" data-done="Dismissed"><input type="hidden" name="cid" value="${esc(c.id)}"><button class="btn" type="submit">No</button></form></div>`).join("")}` : `<p class="muted">Nothing waiting on your answer.</p>`}
-        <h2>Email checks</h2>
+        ${candidates.map((c) => { const ci = mailIntel({ subject: c.title, from: c.from, snippet: c.snippet || "" }, c); return `<div class="card" id="cand-${esc(c.id)}"><strong>${esc(plain(c.title))}</strong><br><span class="muted">${esc(c.label)} · from ${esc(senderName(c.from))}</span>${mailIntelHtml(ci)}<div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px"><form method="post" action="/api/calendar/add" data-done="Added to your calendar" style="margin:0"><input type="hidden" name="cid" value="${esc(c.id)}"><input type="hidden" name="title" value="${esc(c.title)}"><input type="hidden" name="date" value="${esc(c.date)}"><input type="hidden" name="time" value="${esc(c.time)}"><button class="btn primary" type="submit">Add to calendar</button></form><form method="post" action="/api/calendar/dismiss" data-done="Dismissed" style="margin:0"><input type="hidden" name="cid" value="${esc(c.id)}"><button class="btn" type="submit">No, not an event</button></form></div></div>`; }).join("")}` : `<p class="muted">Nothing waiting on your answer.</p>`}
+        <h2>Your unread email, explained</h2><p class="muted">Each card says what the email is, what it wants, and any date, address, or deadline found in it. Scheduling emails get an Add to calendar button.</p>
         <p class="muted">Unread only. Skip shelves an email for 12 hours, then it comes back if it is still unread. Mark as read, or sending a reply, takes it off this list for good.</p>
         ${!user.ai_key ? `<div class="card"><strong>Connect Claude to get suggested replies and email summaries.</strong><br><span class="muted">Connect your Claude account with an API key and both switch on.</span><br>${connectButtons("ai")}</div>` : ""}
         ${activeMail.length ? activeMail.map((m) => {
@@ -3781,7 +3834,11 @@ const server = http.createServer(async (req, res) => {
             : `<div class="card">${s.action ? `<strong>Suggested move:</strong> ${esc(s.action)}<br>` : ""}${s.send_failed ? `<p><strong>That reply did not send.</strong> <span class="muted">Your words are saved here. Try again.</span></p>` : ""}<form method="post" action="/api/ai/send"><input type="hidden" name="mid" value="${esc(m.id)}"><textarea name="body" rows="7">${esc(s.draft)}</textarea><button class="btn primary" type="submit">Send reply</button></form><form class="inline" method="post" action="/api/ai/dismiss" data-done="Draft dismissed"><input type="hidden" name="mid" value="${esc(m.id)}"><button class="btn" type="submit">Dismiss</button></form></div>`;
           const rd = sendDraft(user, `reply:${m.id}`);
           const replyUi = `<div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px"><button class="btn" type="button" data-replybtn="replybox-${esc(m.id)}">Reply</button><form method="post" action="/api/emails/skip" data-done="Skipped for now" style="margin:0"><input type="hidden" name="mid" value="${esc(m.id)}"><button class="btn" type="submit">Skip</button></form><form method="post" action="/api/emails/read" data-done="Marked as read" data-readform="mail-${esc(m.id)}" style="margin:0"><input type="hidden" name="mid" value="${esc(m.id)}"><button class="btn" type="submit">Mark as read</button></form></div><div id="replybox-${esc(m.id)}" style="display:${rd ? "block" : "none"}">${rd ? `<p><strong>That reply did not send.</strong> <span class="muted">Your words are saved here. Try again.</span></p>` : ""}<form method="post" action="/api/emails/reply"><input type="hidden" name="mid" value="${esc(m.id)}"><textarea name="body" rows="4" id="reply-${esc(m.id)}" placeholder="Type a reply, or tap Speak and talk">${rd ? esc(rd.body) : ""}</textarea><button class="btn" type="button" data-mic="reply-${esc(m.id)}">🎤 Speak</button> <button class="btn primary" type="submit">Send reply</button></form></div>`;
-          return `<div class="card" id="mail-${esc(m.id)}"><strong>${m.unread ? "New · " : ""}${esc(m.subject)}</strong><br><span class="muted">${esc(senderName(m.from))}${fmtMailDate(m.date) ? ` · ${esc(fmtMailDate(m.date))}` : ""}</span>${suggestUi ? `<br>${suggestUi}` : ""}${card}${replyUi}</div>`;
+          const candFor = candidates.find((c) => c.id === m.id);
+          const aiSum = (user.summaries || {})[m.id];
+          const intel = mailIntel(aiSum ? { ...m, snippet: aiSum } : m, candFor);
+          const calBtn = intel.scheduling && intel.date && !candFor ? `<form method="post" action="/api/calendar/add" data-done="Added to your calendar" style="margin:0"><input type="hidden" name="cid" value="${esc(m.id)}"><input type="hidden" name="title" value="${esc(plain(m.subject))}"><input type="hidden" name="date" value="${esc(intel.date)}"><input type="hidden" name="time" value="${esc(intel.time)}"><button class="btn primary" type="submit">Add to calendar${intel.whenLabel ? ` (${esc(intel.whenLabel)})` : ""}</button></form>` : "";
+          return `<div class="card" id="mail-${esc(m.id)}"><strong>${m.unread ? "New · " : ""}${esc(m.subject)}</strong><br><span class="muted">From ${esc(senderName(m.from))}${fmtMailDate(m.date) ? ` · ${esc(fmtMailDate(m.date))}` : ""}</span>${mailIntelHtml(intel)}${calBtn ? `<div style="margin-top:8px">${calBtn}</div>` : ""}${suggestUi ? `<br>${suggestUi}` : ""}${card}${replyUi}</div>`;
         }).join("") : `<p class="muted">${skippedMail.length ? "Everything unread is skipped for now. Skipped emails come back on their own after 12 hours." : "No unread email waiting. Once you read or reply to an email here, it leaves this list for good."}</p>`}
         ${skippedMail.length ? `<h3>Skipped for now (${skippedMail.length})</h3><p class="muted">These come back on their own after 12 hours, or bring one back now.</p>${skippedMail.map((m) => `<div class="card" id="mail-${esc(m.id)}"><strong>${esc(m.subject)}</strong><br><span class="muted">${esc(senderName(m.from))}</span><br><form class="inline" method="post" action="/api/emails/unskip" data-done="Brought back"><input type="hidden" name="mid" value="${esc(m.id)}"><button class="btn" type="submit">Unskip</button></form></div>`).join("")}` : ""}
         <script>
@@ -4328,9 +4385,12 @@ const server = http.createServer(async (req, res) => {
           const card = !s ? "" : s.error
             ? `<div class="card"><strong>Suggested reply did not work.</strong><br><span class="muted">${esc(s.error)}</span></div>`
             : `<div class="card">${s.action ? `<strong>Suggested move:</strong> ${esc(s.action)}<br>` : ""}${s.send_failed ? `<p><strong>That reply did not send.</strong> <span class="muted">Your words are saved here. Try again.</span></p>` : ""}<form method="post" action="/api/ai/send"><input type="hidden" name="mid" value="${esc(cur.id)}"><input type="hidden" name="back" value="flow"><textarea name="body" rows="7">${esc(s.draft)}</textarea><button class="btn primary" type="submit">Send reply and next</button></form><form class="inline" method="post" action="/api/ai/dismiss" data-done="Draft dismissed"><input type="hidden" name="mid" value="${esc(cur.id)}"><button class="btn" type="submit">Dismiss draft</button></form></div>`;
+          const flowIntel = mailIntel({ ...cur, snippet: sumText || cur.snippet || (full && full.body ? full.body.slice(0, 600) : "") }, (user.candidates || []).find((c) => c.id === cur.id && c.status === "pending"));
+          const flowCal = flowIntel.scheduling && flowIntel.date ? `<form class="inline" method="post" action="/api/calendar/add" data-done="Added to your calendar"><input type="hidden" name="cid" value="${esc(cur.id)}"><input type="hidden" name="title" value="${esc(plain(cur.subject))}"><input type="hidden" name="date" value="${esc(flowIntel.date)}"><input type="hidden" name="time" value="${esc(flowIntel.time)}"><button class="btn primary" type="submit">Add to calendar${flowIntel.whenLabel ? ` (${esc(flowIntel.whenLabel)})` : ""}</button></form>` : "";
           inner = `
         <p class="muted">${queue.length === 1 ? "Last email in this pass" : `${queue.length} to go in this pass`} · ${unread.length} unread total</p>
-        <div class="card"><strong>${esc(cur.subject)}</strong><br><span class="muted">${esc(senderName(cur.from))}${fmtMailDate(cur.date) ? ` · ${esc(fmtMailDate(cur.date))}` : ""}</span>
+        <div class="card"><strong>${esc(cur.subject)}</strong><br><span class="muted">From ${esc(senderName(cur.from))}${fmtMailDate(cur.date) ? ` · ${esc(fmtMailDate(cur.date))}` : ""}</span>
+        ${mailIntelHtml(flowIntel)}${flowCal}
         ${bodyHtml}</div>
         ${suggestUi}
         ${card}
