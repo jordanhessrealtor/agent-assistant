@@ -288,6 +288,20 @@ function page(title, body) {
   .tabbar a { color: #aebdd0; text-decoration: none; font-size: 0.68rem; text-align: center; padding: 4px 8px; line-height: 1.25; }
   .tabbar a .tic2 { font-size: 1.15rem; display: block; }
   .tabbar a.on { color: #ffffff; font-weight: 700; }
+  .bellwrap { position: relative; display: inline-block; }
+  .bellbtn { position: relative; width: 44px; height: 44px; border-radius: 999px; border: 1px solid #ddd3ba; background: #ffffff; font-size: 1.25rem; line-height: 1; box-shadow: 0 2px 8px rgba(10,31,60,0.08); }
+  .bellbadge { position: absolute; top: -5px; right: -5px; background: #d93025; color: #fff; border: 2px solid #f7f3ec; border-radius: 999px; min-width: 22px; height: 22px; display: flex; align-items: center; justify-content: center; font-size: 0.72rem; font-weight: 800; padding: 0 5px; box-sizing: border-box; }
+  .bellpanel { position: absolute; right: 0; top: 52px; width: min(380px, calc(100vw - 40px)); max-height: min(70vh, 560px); overflow-y: auto; background: #ffffff; border: 1px solid #eadfce; border-radius: 16px; box-shadow: 0 18px 44px rgba(10,31,60,0.28); z-index: 60; padding: 10px; box-sizing: border-box; text-align: left; }
+  .bellpanel[hidden] { display: none; }
+  .bellhead { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 4px 6px 8px; }
+  .bellitem { display: block; padding: 10px; border-top: 1px solid #f0e7d6; text-decoration: none; color: inherit; border-radius: 10px; }
+  .bellitem:hover, .bellitem:focus { background: #fff8e6; }
+  .bellsrc { display: inline-block; font-size: 0.68rem; font-weight: 800; letter-spacing: 0.06em; text-transform: uppercase; color: #8a6d00; background: #fff3cf; border-radius: 999px; padding: 2px 8px; margin-bottom: 4px; }
+  .belltitle { font-weight: 700; display: block; }
+  .bellsub { opacity: 0.75; font-size: 0.88rem; display: block; overflow-wrap: anywhere; }
+  .belltime { opacity: 0.6; font-size: 0.78rem; display: block; margin-top: 2px; }
+  .bellclear { padding: 10px 6px 4px; border-top: 1px solid #f0e7d6; }
+  .toprow { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; }
 </style></head><body>${body}${FLASH_JS}${MIC_JS}</body></html>`;
 }
 function sendHtml(res, status, html, extraHeaders = {}) {
@@ -1151,6 +1165,21 @@ function briefGapLabel(mins) {
   if (mins < 60) return mins + " min free";
   const h = Math.floor(mins / 60), m = mins % 60;
   return h + " hr" + (m ? " " + m + " min" : "") + " free";
+}
+function cleanAllDayTitle(t) {
+  return String(t || "(no title)").replace(/\s*::\s*/g, ": ").replace(/\s+/g, " ").replace(/\s+:/g, ":").trim();
+}
+function dedupeAllDay(events) {
+  const seen = new Set(), out = [];
+  for (const ev of events || []) {
+    const title = cleanAllDayTitle(ev && ev.summary);
+    const keyTitle = title.toLowerCase().replace(/\b(deadline|due)\b/g, "").replace(/[^a-z0-9]+/g, " ").trim();
+    const date = ev && ev.start && ev.start.date ? String(ev.start.date).slice(0, 10) : "";
+    const key = date + "|" + keyTitle;
+    if (seen.has(key)) continue;
+    seen.add(key); out.push({ ...ev, summary: title });
+  }
+  return out;
 }
 // BRIEF_END
 
@@ -2888,6 +2917,15 @@ const server = http.createServer(async (req, res) => {
       if (key) { user.showing_access = user.showing_access || {}; if (access) user.showing_access[key] = access; else delete user.showing_access[key]; saveStore(store); }
       return redirect(res, "/app");
     }
+    if (url.pathname === "/api/notifications/clear" && req.method === "POST") {
+      const body = await readBody(req);
+      const fps = body.getAll("fp").map((x) => String(x || "").slice(0, 300)).filter(Boolean).slice(0, 300);
+      const cur = Array.isArray(user.cleared_notifications) ? user.cleared_notifications : [];
+      user.cleared_notifications = [...new Set([...cur, ...fps])].slice(-500);
+      saveStore(store);
+      const back = ["/app", "/app/notifications", "/app/brief", "/app/emails", "/app/calendar", "/app/leads", "/app/deals"].includes(body.get("back")) ? body.get("back") : "/app";
+      return flashRedirect(res, back, "Notifications cleared. Leads, clients, and deals are untouched and still in the app.");
+    }
     if (url.pathname === "/api/client-check/fix" && req.method === "POST") {
       const body = await readBody(req);
       const check = (user.client_checks || []).find((x) => x.id === body.get("id"));
@@ -3458,36 +3496,50 @@ const server = http.createServer(async (req, res) => {
       const notes = [];
       const newLeadsList = contactsOf(user).filter((c) => c.is_new && c.stage !== "purchased");
       for (const c of newLeadsList) {
-        notes.push({ href: "/app/leads", title: `New lead: ${esc(c.name)}`, sub: `${esc(c.source ? sourceInfo(c.source).label : "New lead")}${c.note ? ` · ${esc(c.note)}` : ""}` });
+        notes.push({ href: `/app/leads#lead-${esc(c.id)}`, src: "Lead", fp: `lead:${c.id}`, title: `New lead: ${c.name}`, sub: `${c.source ? sourceInfo(c.source).label : "New lead"}${c.note ? ` · ${c.note}` : ""}` });
       }
       for (const chk of (user.client_checks || []).filter((x) => x.status === "pending")) {
-        notes.push({ href: `/app/notifications#cc-${esc(chk.id)}`, title: chk.title, sub: chk.detail });
+        notes.push({ href: `/app/notifications#cc-${esc(chk.id)}`, src: "Client check", fp: `cc:${chk.id}:${chk.fingerprint || chk.detail || ""}`, title: chk.title, sub: chk.detail });
       }
       for (const sug of (user.lead_suggestions || []).filter((x) => x.status === "pending")) {
-        notes.push({ href: `/app/notifications#ls-${esc(sug.id)}`, title: `Possible new lead from ${esc(sug.source)}`, sub: esc(sug.evidence || sug.subject || "") });
+        notes.push({ href: `/app/notifications#ls-${esc(sug.id)}`, src: "Possible lead", fp: `ls:${sug.id}`, title: `Possible new lead from ${sug.source}`, sub: sug.evidence || sug.subject || "" });
       }
       for (const sug of (user.inspection_suggestions || []).filter((x) => x.status === "pending")) {
-        notes.push({ href: `/app/notifications#insp-${esc(sug.id)}`, title: `Inspection deadline ${esc(sug.date)} found in email`, sub: esc(sug.why || sug.evidence || "") });
+        notes.push({ href: `/app/notifications#insp-${esc(sug.id)}`, src: "Deal", fp: `insp:${sug.id}`, title: `Inspection deadline ${sug.date} found in email`, sub: sug.why || sug.evidence || "" });
       }
       for (const x of dealDueSoon(user, 7)) {
-        notes.push({ href: "/app/deals", title: `${x.overdue ? "Overdue: " : ""}${x.label} ${x.date}`, sub: `${x.deal.property || x.deal.client_name || "Deal"}` });
+        notes.push({ href: "/app/deals", src: "Deal deadline", fp: `deal:${x.deal.id}:${x.key}:${x.date}`, when: x.date, title: `${x.overdue ? "Overdue: " : ""}${x.label} ${x.date}`, sub: `${x.deal.property || x.deal.client_name || "Deal"}` });
       }
       for (const p of user.pending_emails || []) {
-        notes.push({ href: `/app/notifications#pe-${esc(p.id)}`, title: p.kind === "welcome" ? `Send the welcome email to ${esc(p.name)}?` : `Ask ${esc(p.name)} for a review?`, sub: esc(p.why || (p.kind === "welcome" ? "They signed a representation contract." : "They closed.")), kind: "pending_email", pid: p.id });
+        notes.push({ href: `/app/notifications#pe-${esc(p.id)}`, src: p.kind === "welcome" ? "Welcome" : "Review", fp: `pe:${p.id}`, title: p.kind === "welcome" ? `Send the welcome email to ${p.name}?` : `Ask ${p.name} for a review?`, sub: p.why || (p.kind === "welcome" ? "They signed a representation contract." : "They closed."), kind: "pending_email", pid: p.id });
       }
       for (const f of dueNow) {
-        notes.push({ href: "/app/leads", title: `Follow-up due: ${f.text}`, sub: `${dueLabel(f)}${f.note ? ` · ${f.note}` : ""}` });
+        notes.push({ href: "/app/leads", src: "Follow-up", fp: `fu:${f.id || f.text}:${f.due || ""}`, when: dueLabel(f), title: `Follow-up due: ${f.text}`, sub: `${dueLabel(f)}${f.note ? ` · ${f.note}` : ""}` });
       }
       for (const c of candidates) {
-        notes.push({ href: `/app/emails#cand-${esc(c.id)}`, title: `Email from ${senderName(c.from)}, add to calendar?`, sub: `${plain(c.title)} · ${c.label}` });
+        notes.push({ href: `/app/emails#cand-${esc(c.id)}`, src: "Calendar", fp: `cand:${c.id}`, when: c.label || "", title: `Email from ${senderName(c.from)}, add to calendar?`, sub: `${plain(c.title)} · ${c.label}` });
       }
       const doneIdSet = new Set(user.flow_done || []);
       const snoozeIds = snoozeIdSet(user);
       for (const m of emails.filter((e) => e.unread && !doneIdSet.has(e.id) && !snoozeIds.has(e.id) && !AUTOMATED_FROM.test(e.from)).slice(0, 10)) {
-        notes.push({ href: `/app/emails#mail-${esc(m.id)}`, title: `New email from ${senderName(m.from)}`, sub: m.subject, kind: "email", view: mailViewLink(user, m.id) });
+        notes.push({ href: `/app/emails#mail-${esc(m.id)}`, src: "Email", fp: `mail:${m.id}`, when: fmtMailDate(m.date), title: `New email from ${senderName(m.from)}`, sub: m.subject, kind: "email", view: mailViewLink(user, m.id) });
       }
+      const clearedSet = new Set(Array.isArray(user.cleared_notifications) ? user.cleared_notifications : []);
+      const seenFp = new Set();
+      const visibleNotes = notes.filter((n) => {
+        n.fp = n.fp || `${n.href}|${n.title}`;
+        if (seenFp.has(n.fp)) return false;
+        seenFp.add(n.fp);
+        return !clearedSet.has(n.fp);
+      });
+      notes.length = 0; notes.push(...visibleNotes);
+      const bellHtml = `<span class="bellwrap"><button class="bellbtn" type="button" id="bellbtn" aria-label="Notifications${notes.length ? `, ${notes.length} waiting` : ""}" aria-haspopup="true" aria-expanded="false">🔔${notes.length ? `<span class="bellbadge">${notes.length > 99 ? "99+" : notes.length}</span>` : ""}</button><span class="bellpanel" id="bellpanel" hidden role="menu" aria-label="Notifications">
+        <span class="bellhead"><strong>Notifications</strong><a href="/app/notifications">Open all</a></span>
+        ${notes.length ? notes.map((n) => `<a class="bellitem" role="menuitem" href="${n.href}"><span class="bellsrc">${esc(n.src || "Update")}</span><span class="belltitle">${esc(n.title)}</span>${n.sub ? `<span class="bellsub">${esc(String(n.sub).slice(0, 180))}</span>` : ""}${n.when ? `<span class="belltime">${esc(n.when)}</span>` : ""}</a>`).join("") : `<span class="bellitem">No notifications waiting</span>`}
+        ${notes.length ? `<form class="bellclear" method="post" action="/api/notifications/clear">${notes.map((n) => `<input type="hidden" name="fp" value="${esc(n.fp)}">`).join("")}<input type="hidden" name="back" value="${esc(url.pathname)}"><button class="btn" type="submit" style="width:100%">Clear notifications</button><span class="bellsub" style="margin-top:6px">Clearing only hides these alerts. Leads, clients, and deals stay in the app, and anything actionable is still on the Notifications page.</span></form>` : ""}
+      </span></span><script>(function(){var b=document.getElementById("bellbtn"),p=document.getElementById("bellpanel");if(!b||!p)return;b.addEventListener("click",function(e){e.stopPropagation();var open=p.hidden;p.hidden=!open;b.setAttribute("aria-expanded",open?"true":"false");});p.addEventListener("click",function(e){e.stopPropagation();});document.addEventListener("click",function(){p.hidden=true;b.setAttribute("aria-expanded","false");});document.addEventListener("keydown",function(e){if(e.key==="Escape"){p.hidden=true;b.setAttribute("aria-expanded","false");}});})();</script>`;
       const head = (title) => `
-        <p class="row"><a class="back" href="/app">&larr; Home</a><a class="brandrow" href="/app"><img src="/logo.webp" alt="">Agent Assistant</a></p>
+        <p class="row"><a class="back" href="/app">&larr; Home</a><span style="display:flex;align-items:center;gap:12px"><a class="brandrow" href="/app"><img src="/logo.webp" alt="">Agent Assistant</a>${bellHtml}</span></p>
         <h1>${title}</h1>`;
       const quotaHit = /quota|rate_limit|rate limit|429/i.test(dataError);
       const errCard = dataError ? `<div class="card"><strong>${quotaHit ? "Google needs a breather." : "Could not load your data."}</strong><br><span class="muted">${quotaHit ? "Google is asking the app to slow down for a minute. Your mail is fine, wait a moment and refresh. No need to sign in again." : "Your mail and calendar could not be reached just now. Give it a moment and refresh. If it keeps happening, open Connections and check that your accounts are still connected."}</span></div>` : "";
@@ -3540,7 +3592,7 @@ const server = http.createServer(async (req, res) => {
         const forecastCard = !serviceConnected(user, "calendar")
           ? `<h2>Next 4 hours</h2>` + connectCard("Connect Google Calendar or Outlook to see your next 4 hours.", "Connect it on Connections and this section shows what is coming up from right now, rolling forward every hour.", "calendar")
           : `<div class="card forecast"><strong>🕐 Next 4 hours</strong> <span class="muted">${esc(fcTime(fc.start))} to ${esc(fcTime(fc.end))}</span>`
-            + (fc.allDay.length ? `<br><span class="muted">📌 All day: ${fc.allDay.map((ev) => esc(ev.summary || "(no title)")).join(" · ")}</span>` : "")
+            + (() => { const ad = dedupeAllDay(fc.allDay); return ad.length ? `<br><span class="muted">📌 All day:</span>` + ad.slice(0, 3).map((ev) => `<br><span class="muted">• ${esc(ev.summary)}</span>`).join("") + (ad.length > 3 ? `<br><span class="muted">+${ad.length - 3} more all-day</span>` : "") : ""; })()
             + (fc.timed.length ? `<div class="timeline">` + fc.timed.map((x) => {
                 const sh = showingInfo(user, x.ev);
                 const gap = fcGapBefore.get(x.ev);
@@ -3553,12 +3605,11 @@ const server = http.createServer(async (req, res) => {
             + (fcOverlaps.length ? `<br><span class="muted">⚠️ Overlapping: ${fcOverlaps.map(([a, b]) => `${esc(a.summary || "(no title)")} and ${esc(b.summary || "(no title)")}`).join("; ")}</span>` : "")
             + `</div><script>(function(){var now=new Date();var next=new Date(now);next.setMinutes(0,5,0);next.setHours(next.getHours()+1);setTimeout(function(){var a=document.activeElement;var typing=a&&/INPUT|TEXTAREA|SELECT/.test(a.tagName);if(!typing&&!document.hidden)location.reload();},Math.max(5000,next-now));})();</script>`;
         return sendApp(page("Today", `
-        <p class="eyebrow">${esc(dateLine)}</p>
-        <h1>${greeting}, ${firstName}</h1>
+        <div class="toprow"><div><p class="eyebrow">${esc(dateLine)}</p>
+        <h1>${greeting}, ${firstName}</h1></div>${bellHtml}</div>
         <p class="muted">${notes.length ? `${notes.length} thing${notes.length === 1 ? "" : "s"} need${notes.length === 1 ? "s" : ""} you. The rest is handled.` : "Here is your day at a glance."} <a href="/auth/signout">Sign out</a></p>
         ${errCard}
         ${notes.length ? `<div class="ghostwrap"><img class="ghostwave" id="ghost" src="/logo.webp" alt="Your assistant"><a class="banner" href="${notes[0].href}"><span class="btitle">${esc(notes[0].title)}</span><br><span class="muted">${esc(notes[0].sub)}</span>${notes.length > 1 ? `<br><span class="muted">+${notes.length - 1} more waiting</span>` : ""}</a></div><script>(function () { var g = document.getElementById("ghost"); if (!g) return; if (window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches) return; var moves = ["move-wave", "move-bounce", "move-tip"]; function play() { var m = moves[Math.floor(Math.random() * moves.length)]; g.classList.remove("move-wave", "move-bounce", "move-tip"); void g.offsetWidth; g.classList.add(m); setTimeout(play, 2600 + Math.random() * 3400); } setTimeout(play, 700); })();</script>` : `<div class="banner allclear"><span class="btitle">All caught up</span><br><span class="muted">Nothing needs you right now.</span></div>`}
-        <p><a class="btn ${notes.length ? "primary" : ""}" href="/app/notifications">🔔 Notifications${notes.length ? ` · ${notes.length} waiting` : ""}</a></p>
         ${forecastCard}
         ${showingCard}
         ${overlapCard}
@@ -3588,7 +3639,7 @@ const server = http.createServer(async (req, res) => {
         const calOn = serviceConnected(user, "calendar");
         const mailOn = serviceConnected(user, "mail");
         const todayEv = briefEventsForDay(events, dayKey);
-        const allDay = todayEv.filter((ev) => !(ev.start && ev.start.dateTime));
+        const allDay = dedupeAllDay(todayEv.filter((ev) => !(ev.start && ev.start.dateTime)));
         const timed = todayEv.filter((ev) => ev.start && ev.start.dateTime);
         const gaps = briefGaps(timed);
         const showings = todayEv.map((ev) => showingInfo(user, ev)).filter(Boolean);
@@ -3647,7 +3698,8 @@ const server = http.createServer(async (req, res) => {
             const ty = Number(tomorrowKey.slice(0, 4)), tm = Number(tomorrowKey.slice(5, 7));
             const byDayT = await calMonth(store, user, ty, tm);
             const tEv = briefEventsForDay(byDayT[tomorrowKey] || [], tomorrowKey);
-            if (tEv.length) tomorrowHtml = `<h2>Tomorrow at a glance</h2>` + tEv.slice(0, 5).map((ev) => `<div class="card"><strong>${esc(fmtTime(ev))}</strong> ${esc(ev.summary || "(no title)")}${ev.location ? `<br><span class="muted">📍 ${esc(ev.location)}</span>` : ""}</div>`).join("") + (tEv.length > 5 ? `<p class="muted">Plus ${tEv.length - 5} more tomorrow. <a href="/app/calendar">Open Calendar</a></p>` : "");
+            const tEvD = [...dedupeAllDay(tEv.filter((ev) => !(ev.start && ev.start.dateTime))), ...tEv.filter((ev) => ev.start && ev.start.dateTime)];
+          if (tEvD.length) tomorrowHtml = `<h2>Tomorrow at a glance</h2>` + tEvD.slice(0, 5).map((ev) => `<div class="card"><strong>${esc(fmtTime(ev))}</strong> ${esc(ev.summary || "(no title)")}${ev.location ? `<br><span class="muted">📍 ${esc(ev.location)}</span>` : ""}</div>`).join("") + (tEvD.length > 5 ? `<p class="muted">Plus ${tEvD.length - 5} more tomorrow. <a href="/app/calendar">Open Calendar</a></p>` : "");
           } catch {}
         }
         return sendApp(page("Daily Brief", `
@@ -3656,7 +3708,7 @@ const server = http.createServer(async (req, res) => {
         <div class="card briefsum"><strong>${esc(summaryBits.join(" "))}</strong><br><span class="muted">This page is just for today. At midnight it resets and shows the new day.</span></div>
         ${errCard}
         ${calOn ? "" : connectCard(...CONNECT_CAL)}
-        ${allDay.length ? `<h2>All day</h2>` + allDay.map((ev) => `<div class="card"><strong>📌 ${esc(ev.summary || "(no title)")}</strong>${ev.location ? `<br><span class="muted">📍 ${esc(ev.location)}</span>` : ""}</div>`).join("") : ""}
+        ${allDay.length ? `<h2>All day</h2>` + allDay.slice(0, 3).map((ev) => `<div class="card"><strong>📌 ${esc(ev.summary)}</strong>${ev.location ? `<br><span class="muted">📍 ${esc(ev.location)}</span>` : ""}</div>`).join("") + (allDay.length > 3 ? `<p class="muted">+${allDay.length - 3} more all-day. <a href="/app/calendar">Open Calendar</a></p>` : "") : ""}
         <h2>Your day</h2>
         ${timed.length ? timeline : `<p class="muted">${calOn ? "No timed events today. The day is yours." : "No calendar connected yet, so there is no schedule to show."}</p>`}
         ${overlaps.length ? `<div class="card"><strong>⚠️ Overlapping events</strong>${overlaps.map(([a, b]) => `<br><span class="muted">${esc(fmtTime(a))} ${esc(a.summary || "(no title)")} overlaps ${esc(fmtTime(b))} ${esc(b.summary || "(no title)")}</span>`).join("")}</div>` : ""}
@@ -3687,10 +3739,11 @@ const server = http.createServer(async (req, res) => {
           const leadHref = c ? `/app/leads${c.stage === "purchased" ? "?view=past" : ""}#lead-${esc(c.id)}` : "/app/leads";
           return `<div class="card" id="cc-${esc(chk.id)}"><strong>${esc(chk.title)}</strong><br><span class="muted">${esc(chk.detail)}</span><br><span class="muted">${esc(chk.evidence || "")}</span><br>${chk.fix ? `<form class="inline" method="post" action="/api/client-check/fix" style="margin-top:8px"><input type="hidden" name="id" value="${esc(chk.id)}"><button class="btn primary" type="submit">${esc(chk.fix_label || "Fix it")}</button></form> ` : ""}<form class="inline" method="post" action="/api/client-check/keep"><input type="hidden" name="id" value="${esc(chk.id)}"><button class="btn" type="submit">Keep it</button></form> <a class="btn" href="${leadHref}">Open lead</a></div>`;
         }).join("");
-        const restNotes = notes.filter((n) => n.kind !== "pending_email" && !String(n.href || "").startsWith("/app/notifications#cc-"));
+        const restNotes = notes.filter((n) => n.kind !== "pending_email" && !/^\/app\/notifications#(cc|ls|insp)-/.test(String(n.href || "")));
         return sendApp(page("Notifications", `
         ${head("Notifications")}
         ${errCard}
+        <p class="muted">Clearing the bell only hides alerts. Anything actionable stays here until you handle it.</p>
         <p class="muted">Once a day the app cross-checks your clients' info and flags anything that looks mixed up here. It never changes a client's info on its own. You approve every fix.</p>
         ${clientCards}
         ${pendCards}
