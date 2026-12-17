@@ -261,6 +261,21 @@ function redirect(res, location, extraHeaders = {}) {
   res.writeHead(302, { Location: location, ...extraHeaders });
   res.end();
 }
+// Server-confirmed flash: the toast text rides the redirect URL and is only
+// set after the action actually succeeded or failed, never on form submit.
+// Send forms must not use data-done, which fires before the server answers.
+function flashRedirect(res, location, msg, isError) {
+  const [pathPart, hash] = location.split("#");
+  const sep = pathPart.includes("?") ? "&" : "?";
+  return redirect(res, `${pathPart}${sep}${isError ? "aa_error" : "aa_flash"}=${encodeURIComponent(msg)}${hash ? "#" + hash : ""}`);
+}
+function saveSendDraft(user, key, draft) {
+  user.send_drafts = user.send_drafts || {};
+  user.send_drafts[key] = { subject: draft.subject || "", body: draft.body || "", at: new Date().toISOString() };
+}
+function clearSendDraft(user, key) { if (user.send_drafts) delete user.send_drafts[key]; }
+function sendDraft(user, key) { return (user.send_drafts || {})[key] || null; }
+const SEND_FAIL = "That did not send. Your words are saved below. Check your email connection and try again.";
 async function readBody(req) {
   const chunks = [];
   for await (const c of req) chunks.push(c);
@@ -1910,7 +1925,7 @@ const MIC_JS = `<script>
   });
 })();
 </script>`;
-const FLASH_JS = `<script>(function () { function toast(msg) { var el = document.getElementById("aa-toast"); if (!el) { el = document.createElement("div"); el.id = "aa-toast"; el.setAttribute("style", "position:fixed;left:50%;bottom:84px;transform:translate(-50%,20px);background:#1c2430;color:#fff;padding:10px 18px;border-radius:999px;font-weight:600;opacity:0;pointer-events:none;transition:all .25s;z-index:60"); document.body.appendChild(el); } el.textContent = msg; el.style.opacity = "1"; el.style.transform = "translate(-50%,0)"; setTimeout(function () { el.style.opacity = "0"; el.style.transform = "translate(-50%,20px)"; }, 2200); } function setFlash(m) { try { sessionStorage.setItem("aa_flash", m); } catch (e) {} } document.addEventListener("submit", function (ev) { var f = ev.target; if (!f || !f.getAttribute) return; var m = f.getAttribute("data-done"); if (!m) return; setFlash(m); var btn = f.querySelector("button[type=submit]"); if (btn) btn.classList.add("working"); }); document.addEventListener("change", function (ev) { var t = ev.target; var f = t && t.form; if (f && f.getAttribute && f.getAttribute("data-done")) setFlash(f.getAttribute("data-done")); }); var m = null; try { m = sessionStorage.getItem("aa_flash"); if (m) sessionStorage.removeItem("aa_flash"); } catch (e) {} if (m) { if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", function () { toast(m); }); else toast(m); } })();</script>`;
+const FLASH_JS = `<script>(function () { function toast(msg) { var el = document.getElementById("aa-toast"); if (!el) { el = document.createElement("div"); el.id = "aa-toast"; el.setAttribute("style", "position:fixed;left:50%;bottom:84px;transform:translate(-50%,20px);background:#1c2430;color:#fff;padding:10px 18px;border-radius:999px;font-weight:600;opacity:0;pointer-events:none;transition:all .25s;z-index:60"); document.body.appendChild(el); } el.textContent = msg; el.style.opacity = "1"; el.style.transform = "translate(-50%,0)"; setTimeout(function () { el.style.opacity = "0"; el.style.transform = "translate(-50%,20px)"; }, msg.length > 40 ? 6000 : 2200); } function setFlash(m) { try { sessionStorage.setItem("aa_flash", m); } catch (e) {} } document.addEventListener("submit", function (ev) { var f = ev.target; if (!f || !f.getAttribute) return; var m = f.getAttribute("data-done"); if (!m) return; setFlash(m); var btn = f.querySelector("button[type=submit]"); if (btn) btn.classList.add("working"); }); document.addEventListener("change", function (ev) { var t = ev.target; var f = t && t.form; if (f && f.getAttribute && f.getAttribute("data-done")) setFlash(f.getAttribute("data-done")); }); var m = null; try { var q = new URLSearchParams(location.search); m = q.get("aa_error") || q.get("aa_flash"); if (m) { q.delete("aa_error"); q.delete("aa_flash"); history.replaceState(null, "", location.pathname + (q.toString() ? "?" + q.toString() : "") + location.hash); } } catch (e) {} if (!m) { try { m = sessionStorage.getItem("aa_flash"); if (m) sessionStorage.removeItem("aa_flash"); } catch (e) {} } if (m) { if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", function () { toast(m); }); else toast(m); } })();</script>`;
 function parseContactsImport(text) {
   const out = [];
   const t = String(text || "");
@@ -2689,6 +2704,7 @@ const server = http.createServer(async (req, res) => {
       const body = await readBody(req);
       const id = body.get("id");
       const p = (user.pending_emails || []).find((x) => x.id === id);
+      let sent = false;
       if (p) {
         const c = contactsOf(user).find((x) => x.id === p.contact_id);
         const to = (c && c.email) || p.email;
@@ -2698,11 +2714,14 @@ const server = http.createServer(async (req, res) => {
             await mailSendNew(store, user, to, draft.subject, draft.body);
             c[p.kind === "welcome" ? "welcome_state" : "review_state"] = "sent";
             user.pending_emails = user.pending_emails.filter((x) => x.id !== id);
+            sent = true;
           } catch (e) { /* send failed; keep it pending so it keeps asking */ }
         }
       }
       saveStore(store);
-      return redirect(res, "/app/notifications");
+      return sent
+        ? flashRedirect(res, "/app/notifications", "Email sent")
+        : flashRedirect(res, "/app/notifications", "That email did not send. It is still here. Check your email connection and tap Send it again.", true);
     }
     if (url.pathname === "/api/pending-email/skip" && req.method === "POST") {
       const body = await readBody(req);
@@ -2729,25 +2748,46 @@ const server = http.createServer(async (req, res) => {
       const body = await readBody(req);
       const c = contactsOf(user).find((x) => x.id === body.get("id"));
       const text = (body.get("body") || "").trim();
-      if (c && c.email && text) {
-        try {
-          await mailSendNew(store, user, c.email, c.note ? `About ${c.note}` : "Great to connect", text);
-          c.is_new = false;
-          c.contacted_at = new Date().toISOString();
-          saveStore(store);
-        } catch {}
+      const key = c ? `intro:${c.id}` : "";
+      if (!c || !c.email || !text) {
+        if (c) { saveSendDraft(user, key, { body: text }); saveStore(store); }
+        return flashRedirect(res, "/app/leads", !text ? "Write something first. Nothing was sent." : "That did not send. No email address is on file for them.", true);
       }
-      return redirect(res, "/app/leads");
+      try {
+        await mailSendNew(store, user, c.email, c.note ? `About ${c.note}` : "Great to connect", text);
+        c.is_new = false;
+        c.contacted_at = new Date().toISOString();
+        clearSendDraft(user, key);
+        saveStore(store);
+        return flashRedirect(res, "/app/leads", "Intro email sent");
+      } catch {
+        saveSendDraft(user, key, { body: text });
+        saveStore(store);
+        return flashRedirect(res, "/app/leads", SEND_FAIL, true);
+      }
     }
     if (url.pathname === "/api/contacts/email" && req.method === "POST") {
       const body = await readBody(req);
       const c = contactsOf(user).find((x) => x.id === body.get("id"));
       const text = (body.get("body") || "").trim();
-      if (c && c.email && text) {
-        const subject = (body.get("subject") || "").trim() || `Message from ${user.name || "your agent"}`;
-        try { await mailSendNew(store, user, c.email, subject, text); } catch {}
+      const kind = body.get("kind") === "checkin" ? "checkin" : "email";
+      const label = kind === "checkin" ? "Check-in" : "Email";
+      const subject = (body.get("subject") || "").trim() || `Message from ${user.name || "your agent"}`;
+      const key = c ? `${kind}:${c.id}` : "";
+      if (!c || !c.email || !text) {
+        if (c) { saveSendDraft(user, key, { subject: (body.get("subject") || "").trim(), body: text }); saveStore(store); }
+        return flashRedirect(res, "/app/leads", !text ? "Write something first. Nothing was sent." : "That did not send. No email address is on file for them.", true);
       }
-      return redirect(res, "/app/leads");
+      try {
+        await mailSendNew(store, user, c.email, subject, text);
+        clearSendDraft(user, key);
+        saveStore(store);
+        return flashRedirect(res, "/app/leads", `${label} sent`);
+      } catch {
+        saveSendDraft(user, key, { subject: (body.get("subject") || "").trim(), body: text });
+        saveStore(store);
+        return flashRedirect(res, "/app/leads", SEND_FAIL, true);
+      }
     }
     if (url.pathname === "/api/followups" && req.method === "POST") {
       const body = await readBody(req);
@@ -2848,22 +2888,26 @@ const server = http.createServer(async (req, res) => {
       const mid = (body.get("mid") || "").trim();
       const text = (body.get("body") || "").trim();
       const backFlow = body.get("back") === "flow";
-      if (mid && text) {
-        try {
-          const msg = await mailFull(store, user, mid);
-          await mailReply(store, user, msg, text);
-          if (user.suggestions) delete user.suggestions[mid];
-          if (backFlow) {
-            if (!user.flow_done) user.flow_done = [];
-            if (!user.flow_done.includes(mid)) user.flow_done.push(mid);
-            await mailMarkRead(store, user, mid).catch(() => {});
-          }
-          saveStore(store);
-        } catch {
-          // Leave the suggestion in place so the user can retry.
+      const back = backFlow ? "/app/flow" : "/app/emails";
+      if (!mid || !text) return flashRedirect(res, back, "Write something first. Nothing was sent.", true);
+      try {
+        const msg = await mailFull(store, user, mid);
+        await mailReply(store, user, msg, text);
+        if (user.suggestions) delete user.suggestions[mid];
+        if (backFlow) {
+          if (!user.flow_done) user.flow_done = [];
+          if (!user.flow_done.includes(mid)) user.flow_done.push(mid);
+          await mailMarkRead(store, user, mid).catch(() => {});
         }
+        saveStore(store);
+        return flashRedirect(res, back, "Reply sent");
+      } catch {
+        // Keep the user's edited words in the suggestion so they can retry.
+        user.suggestions = user.suggestions || {};
+        user.suggestions[mid] = { ...(user.suggestions[mid] || {}), draft: text, send_failed: true, at: new Date().toISOString() };
+        saveStore(store);
+        return flashRedirect(res, back, SEND_FAIL, true);
       }
-      return redirect(res, backFlow ? "/app/flow" : "/app/emails");
     }
     if (url.pathname === "/api/ai/dismiss" && req.method === "POST") {
       const body = await readBody(req);
@@ -2875,19 +2919,27 @@ const server = http.createServer(async (req, res) => {
       const body = await readBody(req);
       const mid = (body.get("mid") || "").trim();
       const text = (body.get("body") || "").trim();
-      if (mid && text) {
-        try {
-          const msg = await mailFull(store, user, mid);
-          await mailReply(store, user, msg, text);
-          if (!user.flow_done) user.flow_done = [];
-          if (!user.flow_done.includes(mid)) user.flow_done.push(mid);
-          if (user.suggestions) delete user.suggestions[mid];
-          user.scan_cache = null;
-          await mailMarkRead(store, user, mid).catch(() => {});
-          saveStore(store);
-        } catch {}
+      const key = `reply:${mid}`;
+      if (!mid || !text) {
+        if (mid) { saveSendDraft(user, key, { body: text }); saveStore(store); }
+        return flashRedirect(res, `/app/emails#mail-${mid}`, "Write something first. Nothing was sent.", true);
       }
-      return redirect(res, `/app/emails#mail-${mid}`);
+      try {
+        const msg = await mailFull(store, user, mid);
+        await mailReply(store, user, msg, text);
+        if (!user.flow_done) user.flow_done = [];
+        if (!user.flow_done.includes(mid)) user.flow_done.push(mid);
+        if (user.suggestions) delete user.suggestions[mid];
+        user.scan_cache = null;
+        clearSendDraft(user, key);
+        await mailMarkRead(store, user, mid).catch(() => {});
+        saveStore(store);
+        return flashRedirect(res, "/app/emails", "Reply sent");
+      } catch {
+        saveSendDraft(user, key, { body: text });
+        saveStore(store);
+        return flashRedirect(res, `/app/emails#mail-${mid}`, SEND_FAIL, true);
+      }
     }
     if (url.pathname === "/api/emails/skip" && req.method === "POST") {
       const body = await readBody(req);
@@ -3101,7 +3153,7 @@ const server = http.createServer(async (req, res) => {
         const pendCards = (user.pending_emails || []).map((p) => {
           const c = contactsOf(user).find((x) => x.id === p.contact_id);
           const draft = c ? (p.kind === "welcome" ? welcomeEmail(user, c) : reviewEmail(user, c)) : null;
-          return `<div class="card" id="pe-${esc(p.id)}"><strong>${p.kind === "welcome" ? "Welcome email" : "Review ask"}: ${esc(p.name)}</strong><br><span class="muted">${esc(p.why || "")}</span>${draft ? `<br><span class="muted">To: ${esc(c.email || "no email on file")}</span><br><strong>${esc(draft.subject)}</strong><br>${esc(draft.body).replace(/\n/g, "<br>")}` : ""}<br>${c && c.email ? `<form class="inline" method="post" action="/api/pending-email/send" data-done="Email sent"><input type="hidden" name="id" value="${esc(p.id)}"><button class="btn primary" type="submit">Send it</button></form> ` : `<span class="muted">No email on file for them. Add one on the Leads page and this will be ready.</span> `}<form class="inline" method="post" action="/api/pending-email/skip" data-done="Skipped"><input type="hidden" name="id" value="${esc(p.id)}"><button class="btn" type="submit">Skip</button></form></div>`;
+          return `<div class="card" id="pe-${esc(p.id)}"><strong>${p.kind === "welcome" ? "Welcome email" : "Review ask"}: ${esc(p.name)}</strong><br><span class="muted">${esc(p.why || "")}</span>${draft ? `<br><span class="muted">To: ${esc(c.email || "no email on file")}</span><br><strong>${esc(draft.subject)}</strong><br>${esc(draft.body).replace(/\n/g, "<br>")}` : ""}<br>${c && c.email ? `<form class="inline" method="post" action="/api/pending-email/send"><input type="hidden" name="id" value="${esc(p.id)}"><button class="btn primary" type="submit">Send it</button></form> ` : `<span class="muted">No email on file for them. Add one on the Leads page and this will be ready.</span> `}<form class="inline" method="post" action="/api/pending-email/skip" data-done="Skipped"><input type="hidden" name="id" value="${esc(p.id)}"><button class="btn" type="submit">Skip</button></form></div>`;
         }).join("");
         const inspCards = (user.inspection_suggestions || []).filter((x) => x.status === "pending").map((sug) => {
           const openDeals = dealsOf(user).filter((d) => d.status !== "closed");
@@ -3144,8 +3196,9 @@ const server = http.createServer(async (req, res) => {
             : "";
           const card = !s ? "" : s.error
             ? `<div class="card"><strong>Suggested reply did not work.</strong><br><span class="muted">${esc(s.error)}</span></div>`
-            : `<div class="card">${s.action ? `<strong>Suggested move:</strong> ${esc(s.action)}<br>` : ""}<form method="post" action="/api/ai/send" data-done="Reply sent"><input type="hidden" name="mid" value="${esc(m.id)}"><textarea name="body" rows="7">${esc(s.draft)}</textarea><button class="btn primary" type="submit">Send reply</button></form><form class="inline" method="post" action="/api/ai/dismiss" data-done="Draft dismissed"><input type="hidden" name="mid" value="${esc(m.id)}"><button class="btn" type="submit">Dismiss</button></form></div>`;
-          const replyUi = `<div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px"><button class="btn" type="button" data-replybtn="replybox-${esc(m.id)}">Reply</button><form method="post" action="/api/emails/skip" data-done="Skipped for now" style="margin:0"><input type="hidden" name="mid" value="${esc(m.id)}"><button class="btn" type="submit">Skip</button></form><form method="post" action="/api/emails/read" data-done="Marked as read" data-readform="mail-${esc(m.id)}" style="margin:0"><input type="hidden" name="mid" value="${esc(m.id)}"><button class="btn" type="submit">Mark as read</button></form></div><div id="replybox-${esc(m.id)}" style="display:none"><form method="post" action="/api/emails/reply" data-done="Reply sent"><input type="hidden" name="mid" value="${esc(m.id)}"><textarea name="body" rows="4" id="reply-${esc(m.id)}" placeholder="Type a reply, or tap Speak and talk"></textarea><button class="btn" type="button" data-mic="reply-${esc(m.id)}">🎤 Speak</button> <button class="btn primary" type="submit">Send reply</button></form></div>`;
+            : `<div class="card">${s.action ? `<strong>Suggested move:</strong> ${esc(s.action)}<br>` : ""}${s.send_failed ? `<p><strong>That reply did not send.</strong> <span class="muted">Your words are saved here. Try again.</span></p>` : ""}<form method="post" action="/api/ai/send"><input type="hidden" name="mid" value="${esc(m.id)}"><textarea name="body" rows="7">${esc(s.draft)}</textarea><button class="btn primary" type="submit">Send reply</button></form><form class="inline" method="post" action="/api/ai/dismiss" data-done="Draft dismissed"><input type="hidden" name="mid" value="${esc(m.id)}"><button class="btn" type="submit">Dismiss</button></form></div>`;
+          const rd = sendDraft(user, `reply:${m.id}`);
+          const replyUi = `<div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px"><button class="btn" type="button" data-replybtn="replybox-${esc(m.id)}">Reply</button><form method="post" action="/api/emails/skip" data-done="Skipped for now" style="margin:0"><input type="hidden" name="mid" value="${esc(m.id)}"><button class="btn" type="submit">Skip</button></form><form method="post" action="/api/emails/read" data-done="Marked as read" data-readform="mail-${esc(m.id)}" style="margin:0"><input type="hidden" name="mid" value="${esc(m.id)}"><button class="btn" type="submit">Mark as read</button></form></div><div id="replybox-${esc(m.id)}" style="display:${rd ? "block" : "none"}">${rd ? `<p><strong>That reply did not send.</strong> <span class="muted">Your words are saved here. Try again.</span></p>` : ""}<form method="post" action="/api/emails/reply"><input type="hidden" name="mid" value="${esc(m.id)}"><textarea name="body" rows="4" id="reply-${esc(m.id)}" placeholder="Type a reply, or tap Speak and talk">${rd ? esc(rd.body) : ""}</textarea><button class="btn" type="button" data-mic="reply-${esc(m.id)}">🎤 Speak</button> <button class="btn primary" type="submit">Send reply</button></form></div>`;
           return `<div class="card" id="mail-${esc(m.id)}"><strong>${m.unread ? "New · " : ""}${esc(m.subject)}</strong><br><span class="muted">${esc(senderName(m.from))}${fmtMailDate(m.date) ? ` · ${esc(fmtMailDate(m.date))}` : ""}</span>${suggestUi ? `<br>${suggestUi}` : ""}${card}${replyUi}</div>`;
         }).join("") : `<p class="muted">${skippedMail.length ? "Everything unread is skipped for now. Skipped emails come back on their own after 12 hours." : "No unread email waiting. Once you read or reply to an email here, it leaves this list for good."}</p>`}
         ${skippedMail.length ? `<h3>Skipped for now (${skippedMail.length})</h3><p class="muted">These come back on their own after 12 hours, or bring one back now.</p>${skippedMail.map((m) => `<div class="card" id="mail-${esc(m.id)}"><strong>${esc(m.subject)}</strong><br><span class="muted">${esc(senderName(m.from))}</span><br><form class="inline" method="post" action="/api/emails/unskip" data-done="Brought back"><input type="hidden" name="mid" value="${esc(m.id)}"><button class="btn" type="submit">Unskip</button></form></div>`).join("")}` : ""}
@@ -3233,9 +3286,9 @@ const server = http.createServer(async (req, res) => {
             ${c.is_new ? `<form class="ifl" method="post" action="/api/contacts/contacted" data-done="Marked contacted"><input type="hidden" name="id" value="${c.id}"><button class="btn" type="submit">Mark contacted</button></form>` : ""}
             ${c.is_new ? `<form class="ifl" method="post" action="/api/contacts/dismiss" data-done="Dismissed"><input type="hidden" name="id" value="${c.id}"><button class="btn" type="submit">Dismiss</button></form>` : ""}
           </div>
-          ${c.email ? `<details><summary>Email</summary><form method="post" action="/api/contacts/email" data-done="Email sent"><input type="hidden" name="id" value="${c.id}"><input type="text" name="subject" placeholder="Subject"><textarea name="body" rows="5" id="email-${c.id}" placeholder="Write your email"></textarea><button class="btn" type="button" data-mic="email-${c.id}">🎤 Speak</button> <button class="btn primary" type="submit">Send email</button></form></details>` : ""}
-          ${c.email ? (() => { const ck = defaultCheckin(user, c); return `<details><summary>Check in</summary><form method="post" action="/api/contacts/email" data-done="Check-in sent"><input type="hidden" name="id" value="${c.id}"><input type="text" name="subject" value="${esc(ck.subject)}"><textarea name="body" rows="7" id="checkin-${c.id}">${esc(ck.body)}</textarea><button class="btn" type="button" data-mic="checkin-${c.id}">🎤 Speak</button> <button class="btn primary" type="submit">Send check-in</button></form></details>`; })() : ""}
-          ${c.is_new && c.email ? `<details><summary>Send the intro email</summary><form method="post" action="/api/contacts/intro" data-done="Intro email sent"><input type="hidden" name="id" value="${c.id}"><textarea name="body" rows="6">${esc(defaultIntro(user, c))}</textarea><button class="btn primary" type="submit">Send intro email</button></form></details>` : ""}
+          ${c.email ? (() => { const d = sendDraft(user, `email:${c.id}`); return `<details${d ? " open" : ""}><summary>Email</summary>${d ? `<p><strong>That email did not send.</strong> <span class="muted">Your words are saved here. Try again.</span></p>` : ""}<form method="post" action="/api/contacts/email"><input type="hidden" name="id" value="${c.id}"><input type="hidden" name="kind" value="email"><input type="text" name="subject" placeholder="Subject" value="${d ? esc(d.subject) : ""}"><textarea name="body" rows="5" id="email-${c.id}" placeholder="Write your email">${d ? esc(d.body) : ""}</textarea><button class="btn" type="button" data-mic="email-${c.id}">🎤 Speak</button> <button class="btn primary" type="submit">Send email</button></form></details>`; })() : ""}
+          ${c.email ? (() => { const ck = defaultCheckin(user, c); const d = sendDraft(user, `checkin:${c.id}`); return `<details${d ? " open" : ""}><summary>Check in</summary>${d ? `<p><strong>That check-in did not send.</strong> <span class="muted">Your words are saved here. Try again.</span></p>` : ""}<form method="post" action="/api/contacts/email"><input type="hidden" name="id" value="${c.id}"><input type="hidden" name="kind" value="checkin"><input type="text" name="subject" value="${esc(d && d.subject ? d.subject : ck.subject)}"><textarea name="body" rows="7" id="checkin-${c.id}">${esc(d ? d.body : ck.body)}</textarea><button class="btn" type="button" data-mic="checkin-${c.id}">🎤 Speak</button> <button class="btn primary" type="submit">Send check-in</button></form></details>`; })() : ""}
+          ${c.is_new && c.email ? (() => { const d = sendDraft(user, `intro:${c.id}`); return `<details${d ? " open" : ""}><summary>Send the intro email</summary>${d ? `<p><strong>That intro email did not send.</strong> <span class="muted">Your words are saved here. Try again.</span></p>` : ""}<form method="post" action="/api/contacts/intro"><input type="hidden" name="id" value="${c.id}"><textarea name="body" rows="6">${esc(d ? d.body : defaultIntro(user, c))}</textarea><button class="btn primary" type="submit">Send intro email</button></form></details>`; })() : ""}
           ${c.is_new && !c.email ? `<p class="muted">No email on file, so no intro email. Call or text them, then tap Mark contacted.</p>` : ""}
           <details><summary>Edit</summary><form method="post" action="/api/contacts/edit" data-done="Lead saved"><input type="hidden" name="id" value="${c.id}"><input type="text" name="name" value="${esc(c.name)}"><input type="tel" name="phone" value="${esc(c.phone)}" placeholder="Phone"><input type="email" name="email" value="${esc(c.email)}" placeholder="Email"><select name="source">${sourceOptions(c.source)}</select><input type="text" name="note" value="${esc(c.note)}" placeholder="What they asked about"><button class="btn primary" type="submit">Save changes</button></form></details>
           <div class="acts">
@@ -3672,7 +3725,7 @@ const server = http.createServer(async (req, res) => {
             : `<a href="/app/connections">Connect Claude on the Connections page to get suggested replies and summaries</a>`;
           const card = !s ? "" : s.error
             ? `<div class="card"><strong>Suggested reply did not work.</strong><br><span class="muted">${esc(s.error)}</span></div>`
-            : `<div class="card">${s.action ? `<strong>Suggested move:</strong> ${esc(s.action)}<br>` : ""}<form method="post" action="/api/ai/send" data-done="Reply sent"><input type="hidden" name="mid" value="${esc(cur.id)}"><input type="hidden" name="back" value="flow"><textarea name="body" rows="7">${esc(s.draft)}</textarea><button class="btn primary" type="submit">Send reply and next</button></form><form class="inline" method="post" action="/api/ai/dismiss" data-done="Draft dismissed"><input type="hidden" name="mid" value="${esc(cur.id)}"><button class="btn" type="submit">Dismiss draft</button></form></div>`;
+            : `<div class="card">${s.action ? `<strong>Suggested move:</strong> ${esc(s.action)}<br>` : ""}${s.send_failed ? `<p><strong>That reply did not send.</strong> <span class="muted">Your words are saved here. Try again.</span></p>` : ""}<form method="post" action="/api/ai/send"><input type="hidden" name="mid" value="${esc(cur.id)}"><input type="hidden" name="back" value="flow"><textarea name="body" rows="7">${esc(s.draft)}</textarea><button class="btn primary" type="submit">Send reply and next</button></form><form class="inline" method="post" action="/api/ai/dismiss" data-done="Draft dismissed"><input type="hidden" name="mid" value="${esc(cur.id)}"><button class="btn" type="submit">Dismiss draft</button></form></div>`;
           inner = `
         <p class="muted">${queue.length === 1 ? "Last email in this pass" : `${queue.length} to go in this pass`} · ${unread.length} unread total</p>
         <div class="card"><strong>${esc(cur.subject)}</strong><br><span class="muted">${esc(senderName(cur.from))}${fmtMailDate(cur.date) ? ` · ${esc(fmtMailDate(cur.date))}` : ""}</span>
