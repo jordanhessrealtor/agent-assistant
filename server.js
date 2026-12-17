@@ -1105,27 +1105,40 @@ function parseLeadAlert(input) {
   else if (/follow\s*up\s*boss|followupboss/.test(hay)) source = "FollowUpBoss";
   else return null;
   const text = `${subject}\n${body}`;
+  // Digest emails list several people. Never auto-add from them: a name from
+  // one line must not pick up another person's email or phone further down.
+  if (/hot\s*sheet/i.test(text)) return null;
+  if (/latest activity/i.test(text) && /new leads/i.test(text)) return null;
+  if (/\b(daily|weekly|morning)\s+(digest|summary|recap)\b/i.test(subject)) return null;
   const looksLead = /new lead|lead alert|new contact|inquiry|interested in|requested (a )?(tour|showing|info)|contact request|someone contacted|new inquiry/i.test(text)
     || /\b(name|email|phone)\s*:/i.test(body);
   if (!looksLead) return null;
   const clean = (s) => String(s || "").replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim().replace(/[.,;]+$/, "");
   const grab = (res) => { for (const re of res) { const m = text.match(re); if (m && clean(m[1])) return clean(m[1]); } return ""; };
+  const labeledName = grab([
+    /(?:^|\n)\s*(?:lead\s+)?name\s*:\s*([A-Za-z][A-Za-z'’.-]+(?:[ \t]+[A-Za-z][A-Za-z'’.-]+){0,3})/i,
+    /(?:^|\n)\s*contact\s*:\s*([A-Za-z][A-Za-z'’.-]+(?:[ \t]+[A-Za-z][A-Za-z'’.-]+){0,3})/i,
+  ]);
   let name = grab([
     /(?:^|\n)\s*(?:lead\s+)?name\s*:\s*([A-Za-z][A-Za-z'’.-]+(?:[ \t]+[A-Za-z][A-Za-z'’.-]+){0,3})/i,
     /(?:^|\n)\s*contact\s*:\s*([A-Za-z][A-Za-z'’.-]+(?:[ \t]+[A-Za-z][A-Za-z'’.-]+){0,3})/i,
-    /new lead[:\-]?\s+([A-Z][a-z'’.-]+(?:[ \t]+[A-Z][a-z'’.-]+){1,3})/,
+    /[Nn]ew lead[:\-]?\s+([A-Z][a-z'’.-]+(?:[ \t]+[A-Z][a-z'’.-]+){1,3})/,
     /([A-Z][a-z'’.-]+(?:[ \t]+[A-Z][a-z'’.-]+){1,3})\s+(?:is interested|requested|contacted you|sent you)/,
-    /(?:from|by)\s+([A-Z][a-z'’.-]+(?:[ \t]+[A-Z][a-z'’.-]+){1,3})\b/,
+    /(?:[Ff]rom|[Bb]y)\s+([A-Z][a-z'’.-]+(?:[ \t]+[A-Z][a-z'’.-]+){1,3})\b/,
   ]);
   name = name.replace(/[ \t]+(email|phone|cell|mobile|property|address|name|contact)$/i, "").trim();
   if (/^(new|lead|zillow|realtor|homes|follow|the|your|a|an)$/i.test(name.split(" ")[0] || "")) name = "";
   const emails = [...text.matchAll(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g)].map((m) => m[0].toLowerCase())
     .filter((e) => !/(zillow|realtor\.com|homes\.com|followupboss|noreply|no-reply|donotreply|notifications?@|alerts?@)/.test(e));
-  const email = grab([/(?:^|\n)\s*email\s*:\s*([A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,})/i]).toLowerCase() || emails[0] || "";
-  const phone = grab([
+  const labeledEmail = grab([/(?:^|\n)\s*email\s*:\s*([A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,})/i]).toLowerCase();
+  const email = labeledEmail || emails[0] || "";
+  const labeledPhone = grab([
     /(?:^|\n)\s*(?:phone|cell|mobile|tel)\s*:\s*(\+?1?[\s.-]?\(?\d{3}\)?[\s.-]\d{3}[\s.-]\d{4})/i,
+  ]);
+  const phone = labeledPhone || grab([
     /\b(\(?\d{3}\)?[\s.-]\d{3}[\s.-]\d{4})\b/,
   ]);
+  const phones = [...new Set([...text.matchAll(/\b\(?\d{3}\)?[\s.-]\d{3}[\s.-]\d{4}\b/g)].map((m) => m[0].replace(/\D/g, "").slice(-10)))];
   let property = grab([
     /(?:^|\n)\s*(?:property|listing|address|home)\s*:\s*([^\n|]{4,90})/i,
     /interested in\s+([^\n|.]{4,90})/i,
@@ -1133,7 +1146,23 @@ function parseLeadAlert(input) {
   ]);
   property = property.replace(/\s+(on|via|through)\s+(zillow|realtor\.com|homes\.com|followupboss).*$/i, "").trim();
   const hasContact = !!(email || phone);
-  const confident = !!(name && hasContact);
+  // Confident only when name and contact clearly belong together: a labeled
+  // contact block, or name and contact close together in one single-person
+  // alert. Anything else is a suggestion for the agent to check, not an add.
+  const labeledBlock = !!(labeledName && name && labeledName.toLowerCase() === name.toLowerCase() && (labeledEmail || labeledPhone));
+  const nameAt = name ? text.toLowerCase().indexOf(name.toLowerCase()) : -1;
+  const contactAt = [email ? text.toLowerCase().indexOf(email) : -1, phone ? text.indexOf(phone) : -1].filter((i) => i >= 0);
+  const adjacent = nameAt >= 0 && contactAt.length > 0 && Math.min(...contactAt.map((i) => Math.abs(i - nameAt))) < 220;
+  const singlePerson = new Set(emails).size <= 1 && phones.length <= 1;
+  // An email that spells out a different full name than the lead is a mix-up
+  // signal, e.g. johnpatrickhoward@ on a Kathy Lilienthal lead.
+  let emailMismatch = false;
+  if (name && email) {
+    const parts = name.toLowerCase().replace(/[^a-z ]/g, "").split(/\s+/).filter((w) => w.length >= 3);
+    const local = email.split("@")[0].replace(/[^a-z]/g, "");
+    if (parts.length >= 2 && local.length >= 10 && !parts.some((w) => local.includes(w))) emailMismatch = true;
+  }
+  const confident = !!(name && hasContact && singlePerson && !emailMismatch && (labeledBlock || adjacent));
   const evidence = [source + " alert", name ? "name: " + name : "no name found", email ? "email: " + email : "", phone ? "phone: " + phone : "", property ? "property: " + property : ""].filter(Boolean).join(" · ");
   return { source, name, email, phone, property, confident, evidence };
 }
