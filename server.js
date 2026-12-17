@@ -381,6 +381,27 @@ function providerFor(user, service) {
   if (msConnected(user)) return "microsoft";
   return null;
 }
+function serviceConnected(user, service) { const p = providerFor(user, service); return p === "google" || p === "microsoft"; }
+// Small plain description shown only where a part of the app is not connected
+// yet, so a brand-new user always sees what connecting gives them and the
+// exact next step. Connected states never show these.
+function connectButtons(kind) {
+  const ms = MS_CLIENT_ID ? true : false;
+  const b = (href, label, ext) => `<a class="btn primary" href="${href}"${ext ? ' target="_blank" rel="noopener"' : ""}>${label}</a>`;
+  if (kind === "mail") return b("/connect/google", "Connect Gmail") + " " + (ms ? b("/auth/microsoft", "Connect Outlook") : b("/app/connections", "Connect Outlook"));
+  if (kind === "calendar") return b("/connect/google", "Connect Google Calendar") + " " + (ms ? b("/auth/microsoft", "Connect Outlook calendar") : b("/app/connections", "Connect Outlook calendar"));
+  if (kind === "files") return b("/connect/google", "Connect Google Drive") + " " + (ms ? b("/auth/microsoft", "Connect OneDrive") : b("/app/connections", "Connect OneDrive"));
+  if (kind === "ai") return b("/app/connections#ai", "Connect Claude");
+  if (kind === "whatsapp") return b("https://web.whatsapp.com/", "Open WhatsApp", true);
+  if (kind === "showingtime") return b("https://agent.showingtime.com", "Open ShowingTime", true);
+  return b("/app/connections", "Go to Connections");
+}
+function connectCard(title, desc, kind) {
+  return `<div class="card"><strong>${title}</strong><br><span class="muted">${desc}</span><br>${connectButtons(kind)}</div>`;
+}
+const CONNECT_MAIL = ["Connect Gmail or Outlook to work your inbox here.", "Connect it on Connections and your unread email, lead alerts, replies, and check-ins all switch on here.", "mail"];
+const CONNECT_CAL = ["Connect Google Calendar or Outlook to keep your day in sync.", "Connect it on Connections and your events, showings, and inspection deadlines show up here and stay in sync.", "calendar"];
+const CONNECT_FILES = ["Connect Google Drive to organize all of your clients' files.", "Connect Google Drive or OneDrive on Connections and lead folders, receipt photos, and files all save in one Agent Assistant folder.", "files"];
 
 // ---------- Microsoft OAuth and Graph ----------
 function msState(mode) {
@@ -3147,16 +3168,16 @@ const server = http.createServer(async (req, res) => {
         ${overlapCard}
         ${dealDueCard}
         <div class="tiles">
-          <a class="tile" href="/app/emails">${badge(candidates.length)}<div class="tic">📧</div><div class="tname">Emails</div><div class="tsub">${candidates.length ? `${candidates.length} waiting on your answer` : "Invites and scheduling offers"}</div></a>
-          <a class="tile" href="/app/calendar">${badge(eventsLeft.length)}<div class="tic">📅</div><div class="tname">Calendar</div><div class="tsub">${events.length === 0 ? "No events today" : eventsLeft.length ? `${eventsLeft.length} event${eventsLeft.length === 1 ? "" : "s"} left today` : "All done today"}</div></a>
+          <a class="tile" href="/app/emails">${badge(candidates.length)}<div class="tic">📧</div><div class="tname">Emails</div><div class="tsub">${!serviceConnected(user, "mail") ? "Connect Gmail or Outlook to work your inbox and catch new leads" : candidates.length ? `${candidates.length} waiting on your answer` : "Invites and scheduling offers"}</div></a>
+          <a class="tile" href="/app/calendar">${badge(eventsLeft.length)}<div class="tic">📅</div><div class="tname">Calendar</div><div class="tsub">${!serviceConnected(user, "calendar") ? "Connect Google Calendar or Outlook to keep showings and deadlines in sync" : events.length === 0 ? "No events today" : eventsLeft.length ? `${eventsLeft.length} event${eventsLeft.length === 1 ? "" : "s"} left today` : "All done today"}</div></a>
           <a class="tile" href="/app/leads">${badge(newLeadsList.length + dueNow.length)}<div class="tic">🎯</div><div class="tname">Leads</div><div class="tsub">${newLeadsList.length ? `${newLeadsList.length} new lead${newLeadsList.length === 1 ? "" : "s"}` : dueNow.length ? `${dueNow.length} follow-up${dueNow.length === 1 ? "" : "s"} due now` : activeLeads.length ? `${activeLeads.length} lead${activeLeads.length === 1 ? "" : "s"}` : "No leads yet"}</div></a>
-          <a class="tile" href="/app/receipts"><div class="tic">🧾</div><div class="tname">Receipts</div><div class="tsub">Snap, save, track expenses</div></a>
-          <a class="tile" href="/app/files"><div class="tic">📁</div><div class="tname">Files</div><div class="tsub">Your app folder in ${providerFor(user, "files") === "microsoft" ? "OneDrive" : "Google Drive"}</div></a>
+          <a class="tile" href="/app/receipts"><div class="tic">🧾</div><div class="tname">Receipts</div><div class="tsub">${serviceConnected(user, "files") ? "Snap, save, track expenses" : "Connect Google Drive or OneDrive to save and organize receipt photos"}</div></a>
+          <a class="tile" href="/app/files"><div class="tic">📁</div><div class="tname">Files</div><div class="tsub">${serviceConnected(user, "files") ? `Your app folder in ${providerFor(user, "files") === "microsoft" ? "OneDrive" : "Google Drive"}` : "Connect Google Drive to organize all of your clients' files"}</div></a>
           <a class="tile" href="/app/calculator"><div class="tic">🧮</div><div class="tname">Commission calculator</div><div class="tsub">Price, split, and tax in seconds</div></a>
           <a class="tile" href="/app/deals">${badge(openDeals.length)}<div class="tic">💰</div><div class="tname">Deals and money</div><div class="tsub">${openDeals.length ? `${moneyFmt(expectedShare)} expected from ${openDeals.length} open deal${openDeals.length === 1 ? "" : "s"}` : "Track deals, splits, and tax set-aside"}</div></a>
-          <a class="tile" href="/app/connections"><div class="tic">🔗</div><div class="tname">Connections</div><div class="tsub">${esc([googleConnected(user) ? "Google" : "", msConnected(user) ? "Microsoft" : ""].filter(Boolean).join(" and ") || "Nothing")} connected${user.ai_key ? " · AI too" : ""}</div></a>
-          <a class="tile" href="https://agent.showingtime.com" target="_blank" rel="noopener"><div class="stlogo">Showing<span>Time</span></div><div class="tname">Schedule a showing</div><div class="tsub">Opens ShowingTime in a new tab</div></a>
-          <a class="tile wide" href="https://web.whatsapp.com/" target="_blank" rel="noopener"><div class="tic">💬</div><div class="tname">Text messages</div><div class="tsub">Opens WhatsApp in a new tab</div></a>
+          <a class="tile" href="/app/connections"><div class="tic">🔗</div><div class="tname">Connections</div><div class="tsub">${esc([googleConnected(user) ? "Google" : "", msConnected(user) ? "Microsoft" : ""].filter(Boolean).join(" and ") || "Nothing yet. Connect Google or Microsoft")} connected${user.ai_key ? " · AI too" : ""}</div></a>
+          <a class="tile" href="https://agent.showingtime.com" target="_blank" rel="noopener"><div class="stlogo">Showing<span>Time</span></div><div class="tname">Schedule a showing</div><div class="tsub">Sign into ShowingTime to schedule showings</div></a>
+          <a class="tile wide" href="https://web.whatsapp.com/" target="_blank" rel="noopener"><div class="tic">💬</div><div class="tname">Text messages</div><div class="tsub">Sign into WhatsApp to text your clients</div></a>
           <a class="tile wide" href="/app/settings"><div class="tic">⚙️</div><div class="tname">Settings</div><div class="tsub">Notifications, replies, out of office</div></a>
         </div>
       `));
@@ -3192,6 +3213,7 @@ const server = http.createServer(async (req, res) => {
         const skippedMail = emails.filter((m) => m.unread && !doneSet.has(m.id) && skipSet.has(m.id));
         return sendApp(page("Emails", `
         ${head("Emails")}
+        ${serviceConnected(user, "mail") ? "" : connectCard(...CONNECT_MAIL)}
         ${errCard}
         <p><a class="btn primary" href="/app/flow" style="display:block;text-align:center;text-decoration:none">Work through unread emails, one at a time</a></p>
         ${candidates.length ? `<h2>Needs your answer</h2>
@@ -3201,7 +3223,7 @@ const server = http.createServer(async (req, res) => {
           <form class="inline" method="post" action="/api/calendar/dismiss" data-done="Dismissed"><input type="hidden" name="cid" value="${esc(c.id)}"><button class="btn" type="submit">No</button></form></div>`).join("")}` : `<p class="muted">Nothing waiting on your answer.</p>`}
         <h2>Email checks</h2>
         <p class="muted">Unread only. Skip shelves an email for 12 hours, then it comes back if it is still unread. Mark as read, or sending a reply, takes it off this list for good.</p>
-        ${!user.ai_key ? `<div class="card"><strong>Suggested replies and email summaries need Claude.</strong><br><span class="muted">Connect your Claude account with an API key and both switch on.</span><br><a href="/app/connections">Set it up on Connections</a></div>` : ""}
+        ${!user.ai_key ? `<div class="card"><strong>Connect Claude to get suggested replies and email summaries.</strong><br><span class="muted">Connect your Claude account with an API key and both switch on.</span><br>${connectButtons("ai")}</div>` : ""}
         ${activeMail.length ? activeMail.map((m) => {
           const s = (user.suggestions || {})[m.id];
           const suggestUi = user.ai_key
@@ -3250,6 +3272,7 @@ const server = http.createServer(async (req, res) => {
         const selLabel = new Date(selDay + "T12:00:00Z").toLocaleDateString("en-US", { weekday: "long", month: "long", day: "numeric", timeZone: "UTC" });
         return sendApp(page("Calendar", `
         ${head("Calendar")}
+        ${serviceConnected(user, "calendar") ? "" : connectCard(...CONNECT_CAL)}
         ${errCard}
         <h2>Calendar today</h2>
         ${events.length ? `<ul>${events.map((ev) => `<li><strong>${esc(fmtTime(ev))}</strong> ${esc(ev.summary || "(no title)")}${ev.location ? ` <span class="muted">${esc(ev.location)}</span>` : ""}</li>`).join("")}</ul>` : `<p class="muted">Nothing on the calendar today.</p>`}
@@ -3261,6 +3284,7 @@ const server = http.createServer(async (req, res) => {
         ${autoAdded.length ? `<h2>Added for you</h2>
         ${autoAdded.map((c) => `<div class="card"><strong>${esc(plain(c.title))}</strong><br><span class="muted">${esc(c.label)} · ${esc(c.note || "Added to your calendar.")}</span></div>`).join("")}` : ""}
         <h2>Add an event</h2>
+        ${serviceConnected(user, "calendar") ? "" : `<p class="muted">Adding events needs a connected calendar. Connect Google or Microsoft first, then add it here.</p>${connectButtons("calendar")}`}
         <form method="post" action="/api/calendar/manual-add" data-done="Event added">
           <input type="text" name="title" id="cal-title" placeholder="Event title, type it or tap Speak" required>
           <button class="btn" type="button" data-mic="cal-title">🎤 Speak</button>
@@ -3302,8 +3326,8 @@ const server = http.createServer(async (req, res) => {
           ${c.email ? (() => { const d = sendDraft(user, `email:${c.id}`); return `<details${d ? " open" : ""}><summary>Email</summary>${d ? `<p><strong>That email did not send.</strong> <span class="muted">Your words are saved here. Try again.</span></p>` : ""}<form method="post" action="/api/contacts/email"><input type="hidden" name="id" value="${c.id}"><input type="hidden" name="kind" value="email"><input type="text" name="subject" placeholder="Subject" value="${d ? esc(d.subject) : ""}"><textarea name="body" rows="5" id="email-${c.id}" placeholder="Write your email">${d ? esc(d.body) : ""}</textarea><button class="btn" type="button" data-mic="email-${c.id}">🎤 Speak</button> <button class="btn primary" type="submit">Send email</button></form></details>`; })() : ""}
           ${c.email ? (() => { const ck = defaultCheckin(user, c); const d = sendDraft(user, `checkin:${c.id}`); return `<details${d ? " open" : ""}><summary>Check in by email</summary>${d ? `<p><strong>That check-in did not send.</strong> <span class="muted">Your words are saved here. Try again.</span></p>` : ""}<form method="post" action="/api/contacts/email"><input type="hidden" name="id" value="${c.id}"><input type="hidden" name="kind" value="checkin"><input type="text" name="subject" value="${esc(d && d.subject ? d.subject : ck.subject)}"><textarea name="body" rows="7" id="checkin-${c.id}">${esc(d ? d.body : ck.body)}</textarea><button class="btn" type="button" data-mic="checkin-${c.id}">🎤 Speak</button> <button class="btn primary" type="submit">Send check-in email</button></form></details>`; })() : ""}
           ${c.is_new && c.email ? (() => { const d = sendDraft(user, `intro:${c.id}`); return `<details${d ? " open" : ""}><summary>Send the intro email</summary>${d ? `<p><strong>That intro email did not send.</strong> <span class="muted">Your words are saved here. Try again.</span></p>` : ""}<form method="post" action="/api/contacts/intro"><input type="hidden" name="id" value="${c.id}"><textarea name="body" rows="6">${esc(d ? d.body : defaultIntro(user, c))}</textarea><button class="btn primary" type="submit">Send intro email</button></form></details>`; })() : ""}
-          ${c.phone ? (() => { const msg = textBody(defaultCheckin(user, c).body); const digits = phoneDigits(c.phone); return `<details><summary>Check in by text</summary><textarea rows="6" id="checkin-text-${c.id}">${esc(msg)}</textarea><a class="btn primary" href="${esc(whatsappTextLink(c.phone, msg))}" target="_blank" rel="noopener" data-wa-for="checkin-text-${c.id}" data-wa-base="${digits ? `https://wa.me/${digits}` : "https://web.whatsapp.com/"}">Open in WhatsApp</a> <span class="muted">${digits ? "Review it in WhatsApp and send it there." : "That phone number looks incomplete, so this opens WhatsApp home. Copy the words above, or fix the number under Edit."}</span></details>`; })() : ""}
-          ${c.is_new && c.phone ? (() => { const msg = textBody(defaultIntro(user, c)); const digits = phoneDigits(c.phone); return `<details><summary>Send the intro by text</summary><textarea rows="5" id="intro-text-${c.id}">${esc(msg)}</textarea><a class="btn primary" href="${esc(whatsappTextLink(c.phone, msg))}" target="_blank" rel="noopener" data-wa-for="intro-text-${c.id}" data-wa-base="${digits ? `https://wa.me/${digits}` : "https://web.whatsapp.com/"}">Open in WhatsApp</a> <span class="muted">${digits ? "Review it in WhatsApp and send it there, then tap Mark contacted." : "That phone number looks incomplete, so this opens WhatsApp home. Copy the words above, or fix the number under Edit."}</span></details>`; })() : ""}
+          ${c.phone ? (() => { const msg = textBody(defaultCheckin(user, c).body); const digits = phoneDigits(c.phone); return `<details><summary>Check in by text</summary><textarea rows="6" id="checkin-text-${c.id}">${esc(msg)}</textarea><a class="btn primary" href="${esc(whatsappTextLink(c.phone, msg))}" target="_blank" rel="noopener" data-wa-for="checkin-text-${c.id}" data-wa-base="${digits ? `https://wa.me/${digits}` : "https://web.whatsapp.com/"}">Open in WhatsApp</a> <span class="muted">${digits ? "Review it in WhatsApp and send it there. First time, WhatsApp will ask you to sign in." : "That phone number looks incomplete, so this opens WhatsApp home. Copy the words above, or fix the number under Edit."}</span></details>`; })() : ""}
+          ${c.is_new && c.phone ? (() => { const msg = textBody(defaultIntro(user, c)); const digits = phoneDigits(c.phone); return `<details><summary>Send the intro by text</summary><textarea rows="5" id="intro-text-${c.id}">${esc(msg)}</textarea><a class="btn primary" href="${esc(whatsappTextLink(c.phone, msg))}" target="_blank" rel="noopener" data-wa-for="intro-text-${c.id}" data-wa-base="${digits ? `https://wa.me/${digits}` : "https://web.whatsapp.com/"}">Open in WhatsApp</a> <span class="muted">${digits ? "Review it in WhatsApp and send it there, then tap Mark contacted. First time, WhatsApp will ask you to sign in." : "That phone number looks incomplete, so this opens WhatsApp home. Copy the words above, or fix the number under Edit."}</span></details>`; })() : ""}
           ${c.is_new && !c.email && c.phone ? `<p class="muted">No email on file, so the intro goes by text instead.</p>` : ""}
           ${c.is_new && !c.email && !c.phone ? `<p class="muted">No email or phone on file yet. Add one under Edit, then send the intro.</p>` : ""}
           <details><summary>Edit</summary><form method="post" action="/api/contacts/edit" data-done="Lead saved"><input type="hidden" name="id" value="${c.id}"><input type="text" name="name" value="${esc(c.name)}"><input type="tel" name="phone" value="${esc(c.phone)}" placeholder="Phone"><input type="email" name="email" value="${esc(c.email)}" placeholder="Email"><select name="source">${sourceOptions(c.source)}</select><input type="text" name="note" value="${esc(c.note)}" placeholder="What they asked about"><button class="btn primary" type="submit">Save changes</button></form></details>
@@ -3314,6 +3338,9 @@ const server = http.createServer(async (req, res) => {
         </div>`;
         return sendApp(page("Leads", `
         ${head("Leads")}
+        ${serviceConnected(user, "mail") ? "" : connectCard("Connect Gmail or Outlook to catch new leads automatically.", "Connect Gmail or Outlook on Connections and Zillow, Realtor.com, and FollowUpBoss lead alerts land here on their own, and intro and check-in emails send from the app. You can still add leads by hand below, and texting works either way.", "mail")}
+        ${serviceConnected(user, "files") ? "" : connectCard("Connect Google Drive to organize all of your clients' files.", "Connect Google Drive or OneDrive on Connections and each lead gets their own folder there. Everything else on this page works without it.", "files")}
+        <div class="card"><strong>Sign into WhatsApp to text your clients.</strong><br><span class="muted">Texting opens WhatsApp in a new tab. Sign in the first time, then your check-ins and intros open ready to send.</span><br>${connectButtons("whatsapp")}</div>
         <p>${view === "past" ? `<a href="/app/leads">Leads</a> · <strong>Past clients</strong>` : `<strong>Leads</strong> · <a href="/app/leads?view=past">Past clients</a>`}</p>
         <input type="search" id="lead-search" placeholder="Search by name, phone, email, source, or note">
         ${view === "past" ? `
@@ -3421,6 +3448,7 @@ const server = http.createServer(async (req, res) => {
         };
         return sendApp(page("Deals and money", `
         ${head("Deals and money")}
+        ${serviceConnected(user, "calendar") ? "" : connectCard("Connect Google Calendar or Outlook to track inspection deadlines automatically.", "Deals and money work right now. Connect Google or Microsoft on Connections and inspection deadlines you set here are added to that calendar automatically.", "calendar")}
         ${url.searchParams.get("inspection") ? `<div class="card"><strong>${url.searchParams.get("inspection") === "synced" ? "📅 Inspection deadline added to your calendar." : url.searchParams.get("inspection") === "no_calendar" ? "Inspection deadline saved. Connect Google or Microsoft on Connections and it will be added to that calendar automatically." : url.searchParams.get("inspection") === "paused" ? "Inspection deadline saved. Calendar sync is off in Settings." : url.searchParams.get("inspection") === "error" ? "Inspection deadline saved. Your calendar could not be reached, the app will retry." : "Inspection deadline saved."}</strong></div>` : ""}
         ${preContact ? `<div class="card"><strong>${esc(preContact.name)} is a past client now. 🎉</strong><br><span class="muted">Add the deal below and the app tracks your expected commission and tax set-aside. The review ask is waiting in Notifications.</span></div>` : ""}
         <div class="card"><strong>${moneyFmt(sum(open, (m) => m.share))} expected</strong> <span class="muted">from ${open.length} open deal${open.length === 1 ? "" : "s"} · set aside ${moneyFmt(sum(open, (m) => m.tax))} for taxes</span><br><span class="muted">${moneyFmt(sum(closed, (m) => m.share))} from ${closed.length} closed deal${closed.length === 1 ? "" : "s"}. Your split and rate defaults live in Settings.</span></div>
@@ -3498,7 +3526,7 @@ const server = http.createServer(async (req, res) => {
         return sendApp(page("Receipts", `
         ${head("Receipts")}
         <div class="card"><strong>$${monthTotal.toFixed(2)} this month</strong> · <span class="muted">$${yearTotal.toFixed(2)} this year</span><br><span class="muted">Snap a photo of a receipt and it is filed in your ${driveName}, in the Receipts folder inside your Agent Assistant folder, with the amount logged here for expense tracking and tax time.</span></div>
-        ${filesConnected ? "" : `<div class="card"><strong>Connect an account to save receipt photos.</strong><br><span class="muted">The amounts you log still save here, but a receipt photo only files to your drive once Google or Microsoft is connected. Connect it once and every photo after that saves on its own.</span><br><a href="/app/connections">Go to Connections</a></div>`}
+        ${filesConnected ? "" : `<div class="card"><strong>Connect Google Drive or OneDrive to save and organize receipt photos.</strong><br><span class="muted">The amounts you log still save here, but a receipt photo only files once Google Drive or OneDrive is connected. Connect it once on Connections and every photo after that saves on its own.</span><br>${connectButtons("files")}</div>`}
         <div class="card"><form method="post" action="/api/receipts/add" data-done="Receipt saved" enctype="multipart/form-data">
           <label>Take a photo<input type="file" name="photo" accept="image/*" capture="environment"></label>
           <label>Or choose from your gallery<input type="file" name="photo" accept="image/*,.pdf"></label>
@@ -3560,6 +3588,7 @@ const server = http.createServer(async (req, res) => {
         })();
         </script>
         <h2>What buzzes you</h2>
+        ${serviceConnected(user, "mail") ? "" : `<p class="muted">New lead and new email buzzes need your email connected. Connect Gmail or Outlook and they switch on.</p>${connectButtons("mail")}`}
         <form method="post" action="/api/settings/prefs">
           <div class="card">
           <label><input type="checkbox" name="push_leads"${chk(prefs.push_leads)}> New leads, the moment one lands</label><br>
@@ -3571,19 +3600,20 @@ const server = http.createServer(async (req, res) => {
           <h2>Inspection deadlines</h2>
           <div class="card">
           <label><input type="checkbox" name="inspection_calendar"${chk(prefs.inspection_calendar)}> Add inspection deadlines to my calendar automatically</label><br>
+          ${serviceConnected(user, "calendar") ? "" : `<span class="muted">This needs a connected calendar. Connect Google or Microsoft and deadlines sync on their own.</span><br>${connectButtons("calendar")}<br>`}
           <span class="muted">When a deal has an inspection deadline, or an email clearly states one for a deal, the app adds an all-day "Inspection Contingency Due" event to your connected Google or Outlook calendar and keeps it in sync. Turning this off pauses new sync and leaves existing events alone.</span>
           </div>
           <h2>Suggested replies</h2>
           <div class="card">
           <label><input type="radio" name="ai_model" value="fast"${prefs.ai_model !== "smart" ? " checked" : ""}> Fast drafts, cheapest, a fraction of a cent each</label><br>
           <label><input type="radio" name="ai_model" value="smart"${prefs.ai_model === "smart" ? " checked" : ""}> Smarter drafts, still under a cent each</label>
-          <br><span class="muted">Uses your own AI key from Connections.</span>
+          <br><span class="muted">${user.ai_key ? "Uses your own AI key from Connections." : `Connect Claude to get suggested replies. Add your Claude API key and drafts switch on.`}</span>${user.ai_key ? "" : `<br>${connectButtons("ai")}`}
           </div>
           <h2>New lead intro email</h2>
           <div class="card">
           <span class="muted">This is the draft the app starts from when you send an intro from the Leads page. Change any of it. {first} is their first name, {name} their full name, {agent} your name, {source} where they came from, {property} what they asked about, and {opening} is a sentence the app writes to fit where they came from.</span>
           <textarea name="intro_template" rows="5" placeholder="Hi {first}, this is...">${esc(prefs.intro_template || DEFAULT_INTRO_TEMPLATE)}</textarea>
-          <button class="btn" type="button" id="ai-intro-btn">Improve with AI</button> <span class="muted" id="ai-intro-status"></span>
+          <button class="btn" type="button" id="ai-intro-btn">Improve with AI</button>${user.ai_key ? "" : ` <span class="muted">Connect Claude first.</span> ${connectButtons("ai")}`} <span class="muted" id="ai-intro-status"></span>
           </div>
           <h2>Your money defaults</h2>
           <div class="card">
@@ -3630,6 +3660,7 @@ const server = http.createServer(async (req, res) => {
         const defaultMsg = "Hi, thanks for your email. I am out of the office and will reply when I return. If you need help sooner, please call me.";
         return sendApp(page("Out of office", `
         ${head("Out of office")}
+        ${serviceConnected(user, "mail") ? "" : connectCard("Connect Gmail or Outlook to send out of office replies automatically.", "Connect Gmail or Outlook on Connections and people who email you get your out of office message. You can set your dates and message below either way.", "mail")}
         <div class="card"><strong>${statusLine}</strong><br><span class="muted">While it is on, each person who emails you gets your message once. Newsletters and automated mail never get a reply. Replies go out within about 15 minutes.</span></div>
         <form method="post" action="/api/ooo">
           <div class="card">
@@ -3658,7 +3689,7 @@ const server = http.createServer(async (req, res) => {
         const fileCard = (f) => `<div class="card"><strong>${esc(f.name)}</strong><br><span class="muted">${esc(kindOf(f.mimeType))} · ${esc(fmtDay(f.modifiedTime))}</span><br><a href="${esc(acctLink(f.webViewLink || "#", user))}" target="_blank" rel="noopener">Open</a>${f.mimeType === "application/vnd.google-apps.folder" && deletable.has(f.id) ? ` · <form class="inline" method="post" action="/api/files/folder-delete" data-confirm2="1" data-done="Folder deleted"><input type="hidden" name="id" value="${esc(f.id)}"><button class="btn" type="submit">Delete folder</button></form>` : ""}</div>`;
         let body = "";
         if (prov !== "google" && prov !== "microsoft") {
-          body = `<div class="card"><strong>No files account connected.</strong><br><span class="muted">Connect Google or Microsoft in Connections and the app keeps everything in one folder there.</span><br><a class="btn" href="/app/connections">Go to Connections</a></div>`;
+          body = `<div class="card"><strong>Connect Google Drive to organize all of your clients' files.</strong><br><span class="muted">Connect Google Drive or OneDrive on Connections and lead folders, receipt photos, and files all save in one Agent Assistant folder there.</span><br>${connectButtons("files")}</div>`;
         } else {
           try { await restructureFolders(store, user); } catch (e) { /* best-effort */ }
           if (!user.app_folder_id) {
@@ -3709,7 +3740,9 @@ const server = http.createServer(async (req, res) => {
         const queue = unread.filter((m) => !skipIds.has(m.id) && !doneIds.includes(m.id));
         const handledHere = unread.filter((m) => doneIds.includes(m.id)).length;
         let inner = "";
-        if (flowError) {
+        if (!serviceConnected(user, "mail")) {
+          inner = connectCard(...CONNECT_MAIL);
+        } else if (flowError) {
           inner = `<div class="card"><strong>Could not load your unread email.</strong><br><span class="muted">Give it a moment and refresh. If it keeps happening, check the Connections page.</span></div>`;
         } else if (!unread.length) {
           inner = `<div class="card"><strong>Inbox clear.</strong><br><span class="muted">No unread emails. Nice work.</span></div>`;
@@ -3739,7 +3772,7 @@ const server = http.createServer(async (req, res) => {
           const s = (user.suggestions || {})[cur.id];
           const suggestUi = user.ai_key
             ? `<form class="inline" method="post" action="/api/ai/suggest"><input type="hidden" name="mid" value="${esc(cur.id)}"><input type="hidden" name="back" value="flow"><button class="btn" type="submit">Suggest a reply</button></form>`
-            : `<a href="/app/connections">Connect Claude on the Connections page to get suggested replies and summaries</a>`;
+            : `<p class="muted">Connect Claude to get suggested replies and summaries.</p>${connectButtons("ai")}`;
           const card = !s ? "" : s.error
             ? `<div class="card"><strong>Suggested reply did not work.</strong><br><span class="muted">${esc(s.error)}</span></div>`
             : `<div class="card">${s.action ? `<strong>Suggested move:</strong> ${esc(s.action)}<br>` : ""}${s.send_failed ? `<p><strong>That reply did not send.</strong> <span class="muted">Your words are saved here. Try again.</span></p>` : ""}<form method="post" action="/api/ai/send"><input type="hidden" name="mid" value="${esc(cur.id)}"><input type="hidden" name="back" value="flow"><textarea name="body" rows="7">${esc(s.draft)}</textarea><button class="btn primary" type="submit">Send reply and next</button></form><form class="inline" method="post" action="/api/ai/dismiss" data-done="Draft dismissed"><input type="hidden" name="mid" value="${esc(cur.id)}"><button class="btn" type="submit">Dismiss draft</button></form></div>`;
@@ -3765,11 +3798,13 @@ const server = http.createServer(async (req, res) => {
         <div class="card"><strong>Google:</strong> ${googleConnected(user) ? `connected as ${esc(user.google_email || user.email)}<br><span class="muted">Gmail, Google Calendar, and Drive. The app never sees your Google password.</span><br><a class="btn" href="/connect/google">Reconnect Google</a><br><span class="muted">Reconnect to grant a permission your first connection did not include, like saving files to Drive for lead folders and receipts.</span>` : `not connected.<br><span class="muted">Connect Google to use Gmail, Google Calendar, and Drive here, whatever you signed in with.</span><br><a class="btn" href="/connect/google">Connect Google</a>`}</div>
         <div class="card"><strong>Microsoft:</strong> ${msConnected(user) ? `connected as ${esc(user.ms.email)}<br><span class="muted">Outlook mail, Outlook calendar, and OneDrive. The app never sees your Microsoft password.</span><br><a class="btn" href="/auth/disconnect-ms">Disconnect Microsoft</a>` : MS_CLIENT_ID ? `not connected.<br><span class="muted">Connect Microsoft to use Outlook mail, Outlook calendar, and OneDrive here, whatever you signed in with.</span><br><a class="btn" href="/auth/microsoft">Connect Microsoft</a>` : `<span class="muted">not switched on for this app yet.</span>`}</div>
         ${googleConnected(user) && msConnected(user) ? `<div class="card"><strong>Which one should the app use?</strong><br><span class="muted">Both are connected. Pick which provider each part of the app reads from.</span><form method="post" action="/api/settings/providers"><label class="muted">Email</label><select name="prov_mail"><option value="google"${providerFor(user, "mail") === "google" ? " selected" : ""}>Google (Gmail)</option><option value="microsoft"${providerFor(user, "mail") === "microsoft" ? " selected" : ""}>Microsoft (Outlook)</option></select><label class="muted">Calendar</label><select name="prov_calendar"><option value="google"${providerFor(user, "calendar") === "google" ? " selected" : ""}>Google Calendar</option><option value="microsoft"${providerFor(user, "calendar") === "microsoft" ? " selected" : ""}>Microsoft (Outlook)</option></select><label class="muted">Files</label><select name="prov_files"><option value="google"${providerFor(user, "files") === "google" ? " selected" : ""}>Google Drive</option><option value="microsoft"${providerFor(user, "files") === "microsoft" ? " selected" : ""}>Microsoft (OneDrive)</option></select><br><button class="btn primary" type="submit">Save choices</button></form></div>` : ""}
-        <div class="card"><strong>AI suggested replies:</strong> ${user.ai_key
+        <div class="card" id="ai"><strong>AI suggested replies:</strong> ${user.ai_key
           ? `connected, key ending in ${esc(user.ai_key_hint)}. Your drafts run on your own AI account, so the AI provider bills you directly, usually a fraction of a cent per draft.<br><form class="inline" method="post" action="/api/ai/key"><input type="hidden" name="remove" value="1"><button class="btn" type="submit">Remove key</button></form>`
           : `not connected. The AI features, suggested replies and email summaries, run on your own Claude account, and an API key is what connects it. Signing in to Claude with Google is not enough by itself.<br><span class="muted">1. Open the Claude console and sign in.<br>2. Under Billing, add a payment method and a small credit.<br>3. Under Settings, API Keys, create a key and copy it.<br>4. Paste it here.</span><br><a class="btn" href="https://console.anthropic.com/settings/keys" target="_blank" rel="noopener">Open the Claude console</a><form method="post" action="/api/ai/key"><input type="password" name="key" placeholder="Paste your API key (sk-ant-...)" autocomplete="off"><button class="btn primary" type="submit">Connect Claude</button></form>`}
         </div>
-        <div class="card"><strong>FollowUpBoss, Facebook, Zillow, Realtor.com:</strong> <span class="muted">not connected in this version. Zillow and Realtor.com leads arrive through your email connection as alerts.</span></div>
+        <div class="card"><strong>WhatsApp:</strong> <span class="muted">nothing to connect here. Sign into WhatsApp to text your clients. Text buttons open WhatsApp in a new tab, and the first time it will ask you to sign in or scan the code with your phone.</span><br><a class="btn" href="https://web.whatsapp.com/" target="_blank" rel="noopener">Open WhatsApp</a></div>
+        <div class="card"><strong>ShowingTime:</strong> <span class="muted">nothing to connect here. Sign into ShowingTime to schedule showings. Confirmed showing emails still land on your calendar through your email connection.</span><br><a class="btn" href="https://agent.showingtime.com" target="_blank" rel="noopener">Open ShowingTime</a></div>
+        <div class="card"><strong>FollowUpBoss, Facebook, Zillow, Realtor.com:</strong> <span class="muted">not connected in this version, so there is nothing to sign into here. Zillow, Realtor.com, and FollowUpBoss leads arrive through your email connection as alerts, so connect Gmail or Outlook above and they land on the Leads page. A FollowUpBoss export file can also be imported on the Leads page.</span></div>
         <p><a href="/auth/signout">Sign out</a> · <a href="/auth/disconnect">Remove this account</a></p>
       `));
       }
