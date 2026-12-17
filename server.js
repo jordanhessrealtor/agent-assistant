@@ -570,11 +570,15 @@ async function msCalendarView(store, user, startIso, endIso) {
   const data = await graphReq(store, user, "GET", `https://graph.microsoft.com/v1.0/me/calendarview?startDateTime=${encodeURIComponent(startIso)}&endDateTime=${encodeURIComponent(endIso)}&$top=250&$orderby=${encodeURIComponent("start/dateTime")}&$select=id,subject,start,end,location,bodyPreview,isAllDay`, null, { Prefer: `outlook.timezone="${DEFAULT_TZ}"` });
   return (data.value || []).map(msMapEvent);
 }
+function localDayKey(nowMs) { return new Date(nowMs == null ? Date.now() : nowMs).toLocaleDateString("en-CA", { timeZone: DEFAULT_TZ }); }
+function shiftDayKey(dayKey, days) { const d = new Date(dayKey + "T12:00:00Z"); d.setUTCDate(d.getUTCDate() + days); return d.toISOString().slice(0, 10); }
+function localDayWindow(dayKey) {
+  const key = dayKey || localDayKey();
+  return { key, startIso: wallToInstant(DEFAULT_TZ, key, "00:00"), endIso: wallToInstant(DEFAULT_TZ, shiftDayKey(key, 1), "00:00") };
+}
 async function msTodayEvents(store, user) {
-  const now = new Date();
-  const start = new Date(now); start.setHours(0, 0, 0, 0);
-  const end = new Date(now); end.setHours(23, 59, 59, 999);
-  return msCalendarView(store, user, start.toISOString(), end.toISOString());
+  const w = localDayWindow();
+  return msCalendarView(store, user, w.startIso, w.endIso);
 }
 async function msMonthEvents(store, user, y, mo) {
   const start = new Date(Date.UTC(y, mo - 1, 1) - 2 * 86400000);
@@ -590,9 +594,9 @@ async function msMonthEvents(store, user, y, mo) {
   return byDay;
 }
 async function msEventsOnDay(store, user, { year, month, day }) {
-  const start = new Date(Date.UTC(year, month, day, 5, 0, 0));
-  const end = new Date(Date.UTC(year, month, day + 1, 5, 0, 0));
-  return msCalendarView(store, user, start.toISOString(), end.toISOString());
+  const key = `${year}-${String(month + 1).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
+  const w = localDayWindow(key);
+  return msCalendarView(store, user, w.startIso, w.endIso);
 }
 async function msAddCalendarEvent(store, user, { title, date, time, endTime, location, description }) {
   let start, end, isAllDay = false;
@@ -1105,6 +1109,34 @@ function showingInfo(user, ev) {
   const savedAccess = (user.showing_access || {})[key] || "";
   return { ev, address, buyer, lock: lock || savedAccess, hasSavedAccess: !!savedAccess, directions, notes, key };
 }
+// Calendar is the source of truth for Today's showings. ShowingTime email
+// candidates are only a backup for today when the calendar has no matching
+// event (for example the auto-add failed), deduped by street + start time.
+function todaysShowings(user, events, nowMs, opts) {
+  const dayKey = briefDayKey(nowMs);
+  const cal = briefEventsForDay(events || [], dayKey).map((ev) => showingInfo(user, ev)).filter(Boolean);
+  const street = (a) => String(a || "").split(",")[0].toLowerCase().replace(/[^a-z0-9 ]/g, " ").replace(/\s+/g, " ").trim();
+  const mins = (ev) => { const t = ev && ev.start && ev.start.dateTime ? new Date(ev.start.dateTime).getTime() : NaN; return isNaN(t) ? "" : String(Math.round(t / 60000)); };
+  const seen = new Set(cal.map((sh) => street(sh.address) + "|" + mins(sh.ev)));
+  const seenStreet = new Set(cal.map((sh) => street(sh.address)));
+  // If a calendar is connected and read fresh, it alone decides: deleting
+  // the event there removes the showing here, email must not resurrect it.
+  // Email backup only fills in when there is no calendar to follow.
+  if (opts && opts.calendarTruth) return cal.sort((a, b) => new Date(a.ev.start.dateTime || 0) - new Date(b.ev.start.dateTime || 0));
+  for (const c of user.candidates || []) {
+    if (c.kind !== "showing" || c.status !== "auto_added" || c.date !== dayKey || !c.time) continue;
+    const title = String(c.title || "");
+    const address = title.replace(/^showing:\s*/i, "").replace(/\s*\([^)]*\)\s*$/, "").trim();
+    if (!address || seenStreet.has(street(address))) continue;
+    const ev = { summary: title, location: address, description: DETAIL_MARKER + " from the ShowingTime confirmation email.", start: { dateTime: wallToInstant(DEFAULT_TZ, c.date, c.time) }, end: { dateTime: wallToInstant(DEFAULT_TZ, c.date, c.time) } };
+    const key = street(address) + "|" + mins(ev);
+    if (seen.has(key)) continue;
+    seen.add(key); seenStreet.add(street(address));
+    const sh = showingInfo(user, ev);
+    if (sh) cal.push({ ...sh, fromEmail: true });
+  }
+  return cal.sort((a, b) => new Date(a.ev.start.dateTime || 0) - new Date(b.ev.start.dateTime || 0));
+}
 function overlapPairs(events) {
   const timed = events.filter((ev) => ev.start?.dateTime && ev.end?.dateTime)
     .map((ev) => ({ ev, s: new Date(ev.start.dateTime).getTime(), e: new Date(ev.end.dateTime).getTime() }))
@@ -1492,12 +1524,10 @@ async function sendGmailReply(store, user, msg, bodyText) {  const toEmail = (ms
 
 // ---------- app data ----------
 async function todayEvents(store, user) {
-  const now = new Date();
-  const start = new Date(now); start.setHours(0, 0, 0, 0);
-  const end = new Date(now); end.setHours(23, 59, 59, 999);
+  const w = localDayWindow();
   const params = new URLSearchParams({
-    timeMin: start.toISOString(),
-    timeMax: end.toISOString(),
+    timeMin: w.startIso,
+    timeMax: w.endIso,
     singleEvents: "true",
     orderBy: "startTime",
     timeZone: DEFAULT_TZ,
@@ -1597,9 +1627,9 @@ function parseCandidateDate(text, now) {
   return { year, month, day, hh, mm };
 }
 async function eventsOnDay(store, user, { year, month, day }) {
-  const start = new Date(Date.UTC(year, month, day, 5, 0, 0));
-  const end = new Date(Date.UTC(year, month, day + 1, 5, 0, 0));
-  const params = new URLSearchParams({ timeMin: start.toISOString(), timeMax: end.toISOString(), singleEvents: "true", maxResults: "50" });
+  const key = `${year}-${String(month + 1).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
+  const w = localDayWindow(key);
+  const params = new URLSearchParams({ timeMin: w.startIso, timeMax: w.endIso, singleEvents: "true", maxResults: "50" });
   const data = await googleGet(store, user, `https://www.googleapis.com/calendar/v3/calendars/primary/events?${params}`);
   return data.items || [];
 }
@@ -3570,8 +3600,15 @@ const server = http.createServer(async (req, res) => {
       if (needsData) {
         try {
           const cache = user.scan_cache;
-          if (cache && cache.day === briefDayKey() && Date.now() - cache.at < 180000 && Array.isArray(cache.emails)) {
-            events = cache.events || []; emails = cache.emails; candidates = cache.candidates || [];
+          if (cache && cache.day === briefDayKey() && Date.now() - cache.at < 60000 && Array.isArray(cache.emails)) {
+            emails = cache.emails; candidates = cache.candidates || [];
+            // Calendar is source of truth, always fresh so adds/deletes show
+            // on the next load, never served from the scan cache.
+            if (serviceConnected(user, "calendar")) {
+              events = await calToday(store, user).catch(() => cache.events || []);
+              user.scan_cache = { ...cache, events };
+              saveStore(store);
+            } else events = cache.events || [];
           } else if (url.pathname === "/app/brief") {
             // Brief only asks connected services, so a brand-new user gets
             // connect guidance instead of a load error.
@@ -3694,11 +3731,11 @@ const server = http.createServer(async (req, res) => {
         const greeting = hourNow < 12 ? "Good morning" : hourNow < 18 ? "Good afternoon" : "Good evening";
         const firstName = esc((user.name || user.email || "there").split(" ")[0]);
         const nowMs2 = Date.now();
-        const showingsToday = events.map((ev) => showingInfo(user, ev)).filter(Boolean);
-        const showingCard = showingsToday.length ? `<h2>Today's showings</h2>` + showingsToday.map((sh) => {
+        const showingsToday = todaysShowings(user, events, Date.now(), { calendarTruth: serviceConnected(user, "calendar") && !dataError });
+        const showingCard = `<h2>Today's showings · ${esc(dateLine)}</h2>` + (showingsToday.length ? showingsToday.map((sh) => {
           const maps = `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(sh.address)}`;
           return `<div class="card"><strong>${esc(fmtTime(sh.ev))} · ${esc(sh.address)}</strong>${sh.buyer ? `<br><span class="muted">Buyer: ${esc(sh.buyer)}</span>` : ""}${sh.lock ? `<br>🔑 Access: <strong>${esc(sh.lock)}</strong>` : `<br><span class="muted">No access info on file. ShowingTime confirmations add it on their own. If this showing was set up another way, paste the lockbox or access info here once and it will show on the card.</span><form method="post" action="/api/showing/access" data-done="Access info saved" style="display:flex;gap:8px;margin-top:6px"><input type="hidden" name="key" value="${esc(sh.key)}"><input type="text" name="access" placeholder="Lockbox combination, keypad, alarm..." style="flex:1"><button class="btn" type="submit">Save</button></form>`}${sh.directions ? `<br><span class="muted">${esc(sh.directions)}</span>` : ""}${sh.notes ? `<br><span class="muted">${esc(sh.notes)}</span>` : ""}<br><a class="btn" href="${maps}" target="_blank" rel="noopener" style="margin-top:8px">Directions</a></div>`;
-        }).join("") : "";
+        }).join("") : `<div class="card"><span class="muted">No showings today. This follows your calendar, so a showing added or deleted there updates here on the next load.</span></div>`);
         const overlaps = (user.prefs || {}).overlap_warnings_optin === true ? overlapPairs(events) : [];
         const overlapCard = overlaps.length ? `<div class="card"><strong>⚠️ Overlapping events today</strong>${overlaps.map(([a, b]) => `<br><span class="muted">${esc(fmtTime(a))} ${esc(a.summary || "(no title)")} overlaps ${esc(fmtTime(b))} ${esc(b.summary || "(no title)")}</span>`).join("")}<br><span class="muted">You can turn these warnings off in Settings.</span></div>` : "";
         const dealDue = dealDueSoon(user, 7);
