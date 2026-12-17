@@ -100,9 +100,11 @@ async function initStore() {
 function sign(value) {
   return crypto.createHmac("sha256", SESSION_SECRET).update(value).digest("base64url");
 }
+const SESSION_MAX_AGE = 60 * 60 * 24 * 365; // sign-in lasts a year
+const SESSION_RENEW_AFTER_MS = 60 * 60 * 24 * 7 * 1000; // slide it forward weekly
 function makeSessionCookie(email) {
-  const payload = Buffer.from(JSON.stringify({ email, t: Date.now() })).toString("base64url");
-  return `session=${payload}.${sign(payload)}; HttpOnly; Path=/; SameSite=Lax; Max-Age=${60 * 60 * 24 * 30}`;
+  const payload = Buffer.from(JSON.stringify({ email, t: Date.now(), v: 2 })).toString("base64url");
+  return `session=${payload}.${sign(payload)}; HttpOnly; Path=/; SameSite=Lax; Max-Age=${SESSION_MAX_AGE}`;
 }
 function readSession(req) {
   const raw = (req.headers.cookie || "").split(";").map((s) => s.trim()).find((s) => s.startsWith("session="));
@@ -111,10 +113,20 @@ function readSession(req) {
   const [payload, sig] = value.split(".");
   if (!payload || !sig || sign(payload) !== sig) return null;
   try {
-    return JSON.parse(Buffer.from(payload, "base64url").toString("utf8"));
+    const session = JSON.parse(Buffer.from(payload, "base64url").toString("utf8"));
+    if (!session || typeof session.email !== "string" || !Number.isFinite(session.t)) return null;
+    if (Date.now() - session.t > SESSION_MAX_AGE * 1000) return null;
+    return session;
   } catch {
     return null;
   }
+}
+// Existing 30-day cookies (no v marker) upgrade to a year on the next app
+// load, no re-login. After that the cookie renews at most once a week.
+function sessionRenewalCookie(session) {
+  if (!session || !session.email) return null;
+  if (session.v === 2 && Date.now() - session.t < SESSION_RENEW_AFTER_MS) return null;
+  return makeSessionCookie(session.email);
 }
 const clearSessionCookie = "session=; HttpOnly; Path=/; SameSite=Lax; Max-Age=0";
 
@@ -266,8 +278,8 @@ function page(title, body) {
   .tabbar a.on { color: #ffffff; font-weight: 700; }
 </style></head><body>${body}${FLASH_JS}${MIC_JS}</body></html>`;
 }
-function sendHtml(res, status, html) {
-  res.writeHead(status, { "Content-Type": "text/html; charset=utf-8" });
+function sendHtml(res, status, html, extraHeaders = {}) {
+  res.writeHead(status, { "Content-Type": "text/html; charset=utf-8", ...extraHeaders });
   res.end(html);
 }
 function redirect(res, location, extraHeaders = {}) {
@@ -2182,7 +2194,10 @@ const server = http.createServer(async (req, res) => {
   try {
     if (url.pathname === "/") {
       const session = readSession(req);
-      if (session && store.users[session.email]) return redirect(res, "/app");
+      if (session && store.users[session.email]) {
+        const renewal = sessionRenewalCookie(session);
+        return redirect(res, "/app", renewal ? { "Set-Cookie": renewal } : {});
+      }
       const configured = Boolean(CLIENT_ID && CLIENT_SECRET);
       const msConfigured = Boolean(MS_CLIENT_ID && MS_CLIENT_SECRET);
       return sendHtml(res, 200, page("Agent Assistant", `
@@ -3037,7 +3052,8 @@ const server = http.createServer(async (req, res) => {
         const tab = (href, icon, label, k) => `<a href="${href}"${key === k ? ` class="on"` : ""}><span class="tic2">${icon}</span>${label}</a>`;
         return `<nav class="tabbar">${tab("/app", "🏠", "Today", "today")}${tab("/app/emails", "📧", "Emails", "emails")}${tab("/app/calendar", "📅", "Calendar", "calendar")}${tab("/app/leads", "🎯", "Leads", "leads")}${tab("/app/settings", "⚙️", "More", "more")}</nav>`;
       };
-      const sendApp = (html) => sendHtml(res, 200, html.replace("</body>", `${tabbarFor(url.pathname)}</body>`));
+      const renewal = sessionRenewalCookie(session);
+      const sendApp = (html) => sendHtml(res, 200, html.replace("</body>", `${tabbarFor(url.pathname)}</body>`), renewal ? { "Set-Cookie": renewal } : {});
       const needsData = url.pathname !== "/app/leads" && url.pathname !== "/app/connections" && url.pathname !== "/app/flow" && url.pathname !== "/app/files" && url.pathname !== "/app/settings" && url.pathname !== "/app/ooo" && url.pathname !== "/app/receipts" && url.pathname !== "/app/deals";
       let events = [], emails = [], candidates = [], dataError = "";
       if (needsData) {
