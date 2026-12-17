@@ -1234,6 +1234,7 @@ function parseLeadAlert(input) {
   else if (/realtor\.com/.test(hay)) source = "Realtor.com";
   else if (/homes\.com/.test(hay)) source = "Homes.com";
   else if (/follow\s*up\s*boss|followupboss/.test(hay)) source = "FollowUpBoss";
+  else if (/sierra\s*interactive|sierrainteractive|northernmnre/.test(hay)) source = "Sierra Interactive";
   else return null;
   const text = `${subject}\n${body}`;
   // Digest emails list several people. Never auto-add from them: a name from
@@ -1247,24 +1248,25 @@ function parseLeadAlert(input) {
   const clean = (s) => String(s || "").replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim().replace(/[.,;]+$/, "");
   const grab = (res) => { for (const re of res) { const m = text.match(re); if (m && clean(m[1])) return clean(m[1]); } return ""; };
   const labeledName = grab([
-    /(?:^|\n)\s*(?:lead\s+)?name\s*:\s*([A-Za-z][A-Za-z'’.-]+(?:[ \t]+[A-Za-z][A-Za-z'’.-]+){0,3})/i,
-    /(?:^|\n)\s*contact\s*:\s*([A-Za-z][A-Za-z'’.-]+(?:[ \t]+[A-Za-z][A-Za-z'’.-]+){0,3})/i,
+    /(?:^|[\n·|]|\s)(?:lead\s+)?name\s*:\s*([A-Za-z][A-Za-z'’.-]+(?:[ \t]+[A-Za-z][A-Za-z'’.-]+){0,3})/i,
+    /(?:^|[\n·|]|\s)contact\s*:\s*([A-Za-z][A-Za-z'’.-]+(?:[ \t]+[A-Za-z][A-Za-z'’.-]+){0,3})/i,
   ]);
   let name = grab([
-    /(?:^|\n)\s*(?:lead\s+)?name\s*:\s*([A-Za-z][A-Za-z'’.-]+(?:[ \t]+[A-Za-z][A-Za-z'’.-]+){0,3})/i,
-    /(?:^|\n)\s*contact\s*:\s*([A-Za-z][A-Za-z'’.-]+(?:[ \t]+[A-Za-z][A-Za-z'’.-]+){0,3})/i,
+    /(?:^|[\n·|]|\s)(?:lead\s+)?name\s*:\s*([A-Za-z][A-Za-z'’.-]+(?:[ \t]+[A-Za-z][A-Za-z'’.-]+){0,3})/i,
+    /(?:^|[\n·|]|\s)contact\s*:\s*([A-Za-z][A-Za-z'’.-]+(?:[ \t]+[A-Za-z][A-Za-z'’.-]+){0,3})/i,
     /[Nn]ew lead[:\-]?\s+([A-Z][a-z'’.-]+(?:[ \t]+[A-Z][a-z'’.-]+){1,3})/,
     /([A-Z][a-z'’.-]+(?:[ \t]+[A-Z][a-z'’.-]+){1,3})\s+(?:is interested|requested|contacted you|sent you)/,
     /(?:[Ff]rom|[Bb]y)\s+([A-Z][a-z'’.-]+(?:[ \t]+[A-Z][a-z'’.-]+){1,3})\b/,
   ]);
   name = name.replace(/[ \t]+(email|phone|cell|mobile|property|address|name|contact)$/i, "").trim();
+  const labeledNameClean = labeledName.replace(/[ \t]+(email|phone|cell|mobile|property|address|name|contact)$/i, "").trim();
   if (/^(new|lead|zillow|realtor|homes|follow|the|your|a|an)$/i.test(name.split(" ")[0] || "")) name = "";
   const emails = [...text.matchAll(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g)].map((m) => m[0].toLowerCase())
     .filter((e) => !/(zillow|realtor\.com|homes\.com|followupboss|noreply|no-reply|donotreply|notifications?@|alerts?@)/.test(e));
-  const labeledEmail = grab([/(?:^|\n)\s*email\s*:\s*([A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,})/i]).toLowerCase();
+  const labeledEmail = grab([/(?:^|[\n·|]|\s)email\s*:\s*([A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,})/i]).toLowerCase();
   const email = labeledEmail || emails[0] || "";
   const labeledPhone = grab([
-    /(?:^|\n)\s*(?:phone|cell|mobile|tel)\s*:\s*(\+?1?[\s.-]?\(?\d{3}\)?[\s.-]\d{3}[\s.-]\d{4})/i,
+    /(?:^|[\n·|]|\s)(?:phone|cell|mobile|tel)\s*:\s*(\+?1?[\s.-]?\(?\d{3}\)?[\s.-]\d{3}[\s.-]\d{4})/i,
   ]);
   const phone = labeledPhone || grab([
     /\b(\(?\d{3}\)?[\s.-]\d{3}[\s.-]\d{4})\b/,
@@ -1280,7 +1282,7 @@ function parseLeadAlert(input) {
   // Confident only when name and contact clearly belong together: a labeled
   // contact block, or name and contact close together in one single-person
   // alert. Anything else is a suggestion for the agent to check, not an add.
-  const labeledBlock = !!(labeledName && name && labeledName.toLowerCase() === name.toLowerCase() && (labeledEmail || labeledPhone));
+  const labeledBlock = !!(labeledNameClean && name && labeledNameClean.toLowerCase() === name.toLowerCase() && (labeledEmail || labeledPhone) && new Set(emails).size <= 1 && phones.length <= 1);
   const nameAt = name ? text.toLowerCase().indexOf(name.toLowerCase()) : -1;
   const contactAt = [email ? text.toLowerCase().indexOf(email) : -1, phone ? text.indexOf(phone) : -1].filter((i) => i >= 0);
   const adjacent = nameAt >= 0 && contactAt.length > 0 && Math.min(...contactAt.map((i) => Math.abs(i - nameAt))) < 220;
@@ -1295,7 +1297,7 @@ function parseLeadAlert(input) {
   }
   const confident = !!(name && hasContact && singlePerson && !emailMismatch && (labeledBlock || adjacent));
   const evidence = [source + " alert", name ? "name: " + name : "no name found", email ? "email: " + email : "", phone ? "phone: " + phone : "", property ? "property: " + property : ""].filter(Boolean).join(" · ");
-  return { source, name, email, phone, property, confident, evidence };
+  return { source, name, email, phone, property, confident, labeled: labeledBlock, evidence };
 }
 // LEAD_PARSE_END
 async function detectLeadAlert(store, user, entry, fetchBody) {
@@ -1307,6 +1309,15 @@ async function detectLeadAlert(store, user, entry, fetchBody) {
   const parsed = parseLeadAlert({ from: entry.from, subject: entry.subject, body: bodyText || entry.snippet });
   user.lead_alert_seen[entry.id] = new Date().toISOString();
   if (!parsed) return null;
+  // Lead alert emails are the source of truth for lead info: name, email,
+  // and phone usually arrive together in one labeled block at least once.
+  // Keep the parsed block so the daily client check can compare cards
+  // against it later, even after the email is read and gone from unread.
+  user.lead_alerts = user.lead_alerts || [];
+  if (!user.lead_alerts.some((a) => a.msg_id === entry.id)) {
+    user.lead_alerts.push({ msg_id: entry.id, at: new Date().toISOString(), subject: entry.subject || "", ...parsed });
+    user.lead_alerts = user.lead_alerts.slice(-300);
+  }
   if (parsed.confident) {
     const added = addContact(user, { name: parsed.name, email: parsed.email, phone: parsed.phone, source: parsed.source === "FollowUpBoss" ? "Other" : parsed.source, note: parsed.property });
     if (added.created) {
@@ -1737,7 +1748,10 @@ function isPromoMail(user, m) {
   const labels = m.labels || m.labelIds || [], headers = m.headers || {};
   const known = (user && user.contacts || []).some((c) => c.email && String(c.email).toLowerCase() === addr && addr);
   const invite = m.hasIcs || /^(accepted|declined|tentative|invitation|invite):/i.test(subject) || /calendar invite|meeting invitation/i.test(text);
-  const leadAlert = /(zillow|realtor\.com|homes\.com|followupboss|sierrainteractive|northernmnre)/i.test(`${from} ${domain}`) && /(new lead|lead alert|inquiry|interested|asked about|tour|showing|contact|message from|buyer)/i.test(text);
+  // A real lead alert names a person. "We've got leads" upsells do not.
+  const leadAlert = /(zillow|realtor\.com|homes\.com|followupboss|sierrainteractive|northernmnre)/i.test(`${from} ${domain}`) &&
+    /(new lead\s*[:\-]|lead alert\s*[:\-]|inquiry from\s+[A-Z]|message from\s+[A-Z]|[A-Z][a-z]+\s+[A-Z][a-z]+\s+(is interested|asked about|requested|wants to tour|sent you a message)|tour request from|showing request from)/.test(text) &&
+    !/(we'?ve got leads|get more leads|leads in your area|buy leads|lead package|advertis|promot)/i.test(text);
   const importantAuto = /(showingtime|firstamerican|clickcontracts|docusign|dotloop|skyslope|northstarmls|followupboss)/i.test(`${from} ${domain}`) ||
     /(title company|closing|settlement|earnest|wire instructions|feedback requested|showing confirmed|document.*(completed|signed)|signature|purchase agreement|inspection (deadline|contingency))/i.test(text) && /(title|closing|showingtime|clickcontracts|first american)/i.test(`${from} ${subject}`) ||
     leadAlert || invite;
@@ -1746,18 +1760,28 @@ function isPromoMail(user, m) {
   if (labels.some((l) => ["SPAM", "TRASH", "CATEGORY_PROMOTIONS", "CATEGORY_SOCIAL", "CATEGORY_FORUMS"].includes(l))) return true;
   // Sign-in / verification codes: useful for 5 minutes, never a to-do.
   if (/\b(one-time|verification|sign-in|login|security) code\b|\bcode expires\b/i.test(text) || /(^|\.)whop\.com$/i.test(domain)) return true;
-  const promoSender = /(linkedin\.com|renowned|ratemyagent|starlink|mailchimp|constantcontact|sendgrid|hubspot|marketo|pardot)/i.test(`${from} ${domain}`) ||
+  const promoSender = /(linkedin\.com|renowned|ratemyagent|starlink|mailchimp|constantcontact|sendgrid|hubspot|marketo|pardot|vistaprint|nextdoor|weather\.com|weatherchannel|samsclub|sam'?s club|microsoft store|store@microsoft|microsoftstore|bestbuy|target\.com|walmart|amazon\.com|ebay\.com|etsy|wayfair|chewy|kohls|macys|nike|adidas|groupon|retailmenot|honey|capital one shopping)/i.test(`${from} ${domain}`) ||
+    (/microsoft\.com$/i.test(domain) && !/(security|account|billing|order|shipping|password|sign-in|receipt|invoice|subscription renew)/i.test(text)) ||
+    (/(zillow|realtor\.com|homes\.com)/i.test(`${from} ${domain}`) && /(we'?ve got leads|get more leads|leads in your area|buy leads|advertis|promot|market report|home value|price (drop|cut) alert|saved search|new listing|open house)/i.test(text)) ||
     (/nar\.realtor|realtor\.org|national association/i.test(`${from} ${domain}`) && !/(invoice|dues|membership.*(due|renew)|license|ce credit)/i.test(text)) ||
     (/upwork\.com/i.test(domain) && /(welcome to upwork|visa was added|financial account|jobs you may|recommended|digest|newsletter)/i.test(text));
   if (promoSender) return true;
   const bulkHeader = !!headers["list-unsubscribe"] || !!headers["list-id"] || /bulk|list|junk/i.test(headers["precedence"] || "") || !!headers["x-campaign"];
   const noReply = /(no-?reply|do-?not-?reply|notifications?@|alerts?@|newsletter@|marketing@|updates?@|digest@)/i.test(addr);
   const marketing = /(% off|sale ends|limited time|shop now|order by|webinar|newsletter|weekly digest|daily digest|you have \d+ new invit|recently posted|influencer campaign|tips and tricks|exclusive offer|free trial|upgrade now|don't miss|last chance)/i.test(text);
+  const strongPromo = /(\b\d{1,3}\s*%\s*off\b|\bsave\s+\$?\d|\bbogo\b|buy one get|free shipping|promo code|coupon|gift guide|holiday gifts?|gifts? for (him|her|them|everyone)|\bsale\b|deals? of the|today only|ends (tonight|soon|today)|clearance|shop (now|the|our)|new arrivals|just dropped|price drop)/i.test(subject) ||
+    /^(deals?|offers?|shop|store|news|newsletter|marketing|promotions?|hello|team|info)@/i.test(addr) && marketing;
   const personalDomain = /^(gmail|googlemail|yahoo|outlook|hotmail|live|icloud|me|aol|protonmail|proton)\./i.test(domain);
-  const looksPerson = personalDomain || (!noReply && !bulkHeader && /^[a-z]+[._-][a-z]+$/i.test(local));
+  const displayName = (from.match(/^\s*"?([^"<]+?)"?\s*</) || [])[1] || "";
+  const nameTokens = displayName.toLowerCase().replace(/[^a-z ]/g, " ").split(/\s+/).filter((w) => w.length >= 3);
+  const looksPerson = personalDomain || (!noReply && !bulkHeader && /^[a-z]+[._-][a-z]+$/i.test(local)) ||
+    (!noReply && !marketing && nameTokens.includes(local.replace(/[^a-z]/g, "")));
+  // Discount and gift-sale subjects from a brand are ads, full stop.
+  // A real person on a personal domain forwarding a deal still shows.
+  if (strongPromo && !personalDomain) return true;
   if (looksPerson && !marketing) return false;
   if (labels.includes("CATEGORY_UPDATES")) return true;
-  if (bulkHeader && (noReply || marketing || labels.length)) return true;
+  if (bulkHeader && !looksPerson) return true;
   if (marketing && (noReply || bulkHeader || !looksPerson)) return true;
   return false;
 }
@@ -1835,7 +1859,8 @@ async function emailEventCandidates(store, user) {
     const recent = await graphReq(store, user, "GET", "https://graph.microsoft.com/v1.0/me/mailFolders/inbox/messages?$top=50&$orderby=" + encodeURIComponent("receivedDateTime desc") + "&" + sel + "&$filter=" + encodeURIComponent(`receivedDateTime ge ${since}`)).catch(() => ({ value: [] }));
     const stSearch = await graphReq(store, user, "GET", "https://graph.microsoft.com/v1.0/me/messages?$search=" + encodeURIComponent('"YOUR SHOWING CONFIRMED"') + "&$top=25&" + sel, null, { ConsistencyLevel: "eventual" }).catch(() => ({ value: [] }));
     const inspSearch = await graphReq(store, user, "GET", "https://graph.microsoft.com/v1.0/me/messages?$search=" + encodeURIComponent('"inspection deadline" OR "inspection contingency" OR "final acceptance"') + "&$top=25&" + sel, null, { ConsistencyLevel: "eventual" }).catch(() => ({ value: [] }));
-    for (const m of [...(recent.value || []), ...(stSearch.value || []), ...(inspSearch.value || [])]) {
+    const leadSearch = await graphReq(store, user, "GET", "https://graph.microsoft.com/v1.0/me/messages?$search=" + encodeURIComponent('zillow OR realtor.com OR homes.com OR followupboss OR sierrainteractive') + "&$top=50&" + sel, null, { ConsistencyLevel: "eventual" }).catch(() => ({ value: [] }));
+    for (const m of [...(recent.value || []), ...(stSearch.value || []), ...(inspSearch.value || []), ...(leadSearch.value || [])]) {
       if (!known.has(m.id)) freshById.set(m.id, { id: m.id, from: msFrom(m), subject: m.subject || "", snippet: m.bodyPreview || "", hasIcs: !!m.hasAttachments, labels: m.inferenceClassification === "other" ? ["CATEGORY_PROMOTIONS"] : [], headers: Object.fromEntries((m.internetMessageHeaders || []).map((h) => [String(h.name||"").toLowerCase(), h.value || ""])) });
     }
     fetchBody = async (id) => { const full = await msGetFullMessage(store, user, id).catch(() => null); return full ? full.body : ""; };
@@ -1843,7 +1868,8 @@ async function emailEventCandidates(store, user) {
     const list = await googleGet(store, user, "https://gmail.googleapis.com/gmail/v1/users/me/messages?maxResults=50&q=" + encodeURIComponent("newer_than:7d"));
     const stList = await googleGet(store, user, "https://gmail.googleapis.com/gmail/v1/users/me/messages?maxResults=25&q=" + encodeURIComponent('from:showingtime.com "YOUR SHOWING CONFIRMED" newer_than:7d')).catch(() => ({ messages: [] }));
     const inspList = await googleGet(store, user, "https://gmail.googleapis.com/gmail/v1/users/me/messages?maxResults=25&q=" + encodeURIComponent('("inspection deadline" OR "inspection contingency" OR "final acceptance") newer_than:7d')).catch(() => ({ messages: [] }));
-    const fresh = [...(list.messages || []), ...(stList.messages || []), ...(inspList.messages || [])].filter((m) => !known.has(m.id));
+    const leadList = await googleGet(store, user, "https://gmail.googleapis.com/gmail/v1/users/me/messages?maxResults=50&q=" + encodeURIComponent('(from:zillow.com OR from:realtor.com OR from:homes.com OR from:followupboss.com OR from:sierrainteractive.com OR from:northernmnre.com) newer_than:30d')).catch(() => ({ messages: [] }));
+    const fresh = [...(list.messages || []), ...(stList.messages || []), ...(inspList.messages || []), ...(leadList.messages || [])].filter((m) => !known.has(m.id));
     const msgs = await Promise.all(fresh.map((m) =>
       googleGet(store, user, `https://gmail.googleapis.com/gmail/v1/users/me/messages/${m.id}?format=metadata&metadataHeaders=From&metadataHeaders=Subject&metadataHeaders=List-Unsubscribe&metadataHeaders=Precedence&metadataHeaders=List-Id`)
         .then((msg) => ({ id: m.id, msg }))
@@ -1861,7 +1887,7 @@ async function emailEventCandidates(store, user) {
     const m = { id: entry.id };
     const subject = entry.subject;
     const from = entry.from;
-    if (/(zillow|realtor\.com|homes\.com|followupboss)/i.test(`${from} ${subject}`)) {
+    if (/(zillow|realtor\.com|homes\.com|followupboss|sierrainteractive|northernmnre)/i.test(`${from} ${subject}`)) {
       const outcome = await detectLeadAlert(store, user, entry, fetchBody).catch(() => null);
       if (outcome) {
         user.candidates.push({ id: m.id, status: outcome.kind === "created" ? "lead_created" : outcome.kind === "suggestion" ? "lead_suggestion" : "lead_dupe", kind: "lead", detected_at: new Date().toISOString(), title: subject, from, date: "", time: "", label: outcome.parsed.evidence });
@@ -2026,9 +2052,12 @@ function addContact(user, fields) {
 }
 
 // ---------- daily client info cross-check ----------
-// Once a day the app cross-checks every client against itself and the
-// evidence already in the app (lead alerts, suggestions, recent email
-// senders). It only flags. It never changes a client's name, email, or
+// Once a day the app checks for real mix-ups only, using evidence
+// already in the app (lead alerts, suggestions, recent email senders).
+// Most users have no FollowUpBoss to check against, so this stays
+// quiet on normal stuff: nickname or business emails, couples sharing
+// a phone or email, and user notes mentioning other people never flag.
+// It only flags. It never changes a client's name, email, or
 // phone on its own: fixes happen when the agent taps Fix it in
 // Notifications. The one automatic cleanup is the description line
 // (stage_why) after the agent edits a client, so stale evidence details
@@ -2079,19 +2108,27 @@ function clientCheckIssues(user) {
     if (!issues.some((x) => x.key === issue.key)) issues.push(issue);
   };
   for (const c of contacts) {
-    if (c.email && emailNameMismatch(c.name, c.email)) {
-      const other = contacts.find((x) => x.id !== c.id && contactNameKey(x.name) && normEmail(c.email).split("@")[0].replace(/[^a-z]/g, "").includes(contactNameKey(x.name).replace(/ /g, "")));
+    // Only flag when the email actually spells another person in the
+    // app, like johnpatrickhoward@ on Kathy Lilienthal's card. A
+    // nickname, maiden name, or business email is normal, never a flag.
+    const local = c.email ? normEmail(c.email).split("@")[0].replace(/[^a-z]/g, "") : "";
+    const other = local && emailNameMismatch(c.name, c.email)
+      ? contacts.find((x) => x.id !== c.id && contactNameKey(x.name).replace(/ /g, "").length >= 6 && local.includes(contactNameKey(x.name).replace(/ /g, "")))
+      : null;
+    if (other) {
       add({
         kind: "email_name_mismatch", contact_id: c.id,
         title: `Check this client: ${c.name}`,
-        detail: `The email on file, ${c.email}, looks like it belongs to a different person than ${c.name}.${other ? ` It matches ${other.name}.` : ""} Nothing was changed. Open the lead and check the email, or tap Keep it if it is right.`,
-        evidence: `On file: ${c.name} · ${c.email}${c.phone ? " · " + c.phone : ""}`,
+        detail: `The email on ${c.name}'s card, ${c.email}, spells ${other.name}, who is also in your app. That can happen when two people's info got mixed together. Nothing was changed. Open the lead and check the email, or tap Keep it if it is right.`,
+        evidence: `On file: ${c.name} · ${c.email}${c.phone ? " · " + c.phone : ""} · Email spells: ${other.name}`,
         fix: null, fingerprint: [c.id, contactNameKey(c.name), normEmail(c.email)],
       });
     }
-    const staleEmails = [...new Set([...textEmails(c.stage_why), ...textEmails(c.note)])]
+    // Only the automatic description (stage_why). User notes often
+    // mention lenders, spouses, and other people. Those never flag.
+    const staleEmails = [...new Set(textEmails(c.stage_why))]
       .filter((e) => e !== normEmail(c.email) && e !== normEmail(user.email));
-    const stalePhones = [...new Map([...textPhones(c.stage_why), ...textPhones(c.note)].map((p) => [p.norm, p])).values()]
+    const stalePhones = [...new Map(textPhones(c.stage_why).map((p) => [p.norm, p])).values()]
       .filter((p) => p.norm !== normPhone(c.phone));
     const nameLabel = String(c.stage_why || "").match(/\bname\s*:\s*([^·\n]+)/i);
     const staleName = nameLabel && contactNameKey(nameLabel[1]) && contactNameKey(nameLabel[1]) !== contactNameKey(c.name) ? nameLabel[1].trim() : "";
@@ -2101,47 +2138,40 @@ function clientCheckIssues(user) {
         kind: "stale_description", contact_id: c.id,
         title: `Check this client: ${c.name}`,
         detail: `The description on ${c.name}'s card still mentions ${staleBits.join(", ")}, which does not match the contact info on file now. Tap Fix it to clean the description up. Their name, email, and phone stay as they are.`,
-        evidence: `Description says: ${c.stage_why || c.note || ""} · On file: ${c.name}${c.email ? " · " + c.email : ""}${c.phone ? " · " + c.phone : ""}`,
+        evidence: `Description says: ${c.stage_why || ""} · On file: ${c.name}${c.email ? " · " + c.email : ""}${c.phone ? " · " + c.phone : ""}`,
         fix: { type: "clean_description" }, fix_label: "Fix it, clean the description",
         fingerprint: [c.id, normEmail(c.email), normPhone(c.phone), staleEmails, stalePhones.map((p) => p.norm), staleName],
       });
     }
   }
-  for (const [field, label, norm] of [["email", "email", normEmail], ["phone", "phone number", normPhone]]) {
-    const groups = new Map();
-    for (const c of contacts) {
-      const v = norm(c[field]);
-      if (!v || (field === "phone" && v.length < 10)) continue;
-      if (!groups.has(v)) groups.set(v, []);
-      groups.get(v).push(c);
-    }
-    for (const [value, group] of groups) {
-      const names = [...new Set(group.map((c) => contactNameKey(c.name)).filter(Boolean))];
-      if (group.length < 2 || names.length < 2) continue;
-      add({
-        kind: "duplicate_" + field, contact_id: group[0].id, other_ids: group.slice(1).map((c) => c.id),
-        title: `Check these clients: ${group.map((c) => c.name).join(" and ")}`,
-        detail: `The same ${label}, ${group[0][field]}, is on ${group.length} different people: ${group.map((c) => c.name).join(", ")}. That can be right, like family sharing, or it can be a mix-up. Nothing was changed.`,
-        evidence: group.map((c) => `${c.name} · ${c.email || "no email"} · ${c.phone || "no phone"}`).join(" | "),
-        fix: null, fingerprint: [field, value, group.map((c) => c.id).sort()],
-      });
-    }
-  }
-  const suggestUpdate = (c, email, phone, sourceLabel) => {
+  // Shared phone or email is normal for couples and families, so it
+  // never flags on its own.
+  const suggestUpdate = (c, email, phone, sourceLabel, evidenceText) => {
     const newEmail = email && normEmail(email) !== normEmail(c.email) ? normEmail(email) : "";
     const newPhone = phone && normPhone(phone) && normPhone(phone) !== normPhone(c.phone) ? String(phone).trim() : "";
     if (!newEmail && !newPhone) return;
     const bits = [newEmail ? `email ${newEmail}` : "", newPhone ? `phone ${newPhone}` : ""].filter(Boolean).join(" and ");
+    const missing = (!c.email && newEmail) || (!c.phone && newPhone);
+    const differs = (c.email && newEmail) || (c.phone && newPhone);
     add({
       kind: "newer_evidence", contact_id: c.id,
       title: `Check this client: ${c.name}`,
-      detail: `${sourceLabel} shows a different ${bits} for ${c.name} than what is on file. Nothing was changed. Tap Fix it to update the card to match, or Keep it to leave it as is.`,
-      evidence: `On file: ${c.email || "no email"} · ${c.phone || "no phone"} · Source: ${bits}`,
+      detail: differs
+        ? `${sourceLabel} shows a different ${bits} for ${c.name} than what is on the card. Nothing was changed. Tap Fix it to update the card to match the alert, or Keep it to leave it as is.`
+        : `${sourceLabel} has ${bits} for ${c.name}, and the card is missing ${missing && !c.email && !c.phone ? "that info" : !c.email ? "an email" : "a phone number"}. Nothing was changed. Tap Fix it to add it to the card, or Keep it to leave it blank.`,
+      evidence: `On card: ${c.name} · ${c.email || "no email"} · ${c.phone || "no phone"} · Alert: ${evidenceText || bits}`,
       fix: { type: "update_contact", email: newEmail, phone: newPhone, from_email: normEmail(c.email), from_phone: normPhone(c.phone) },
-      fix_label: "Fix it, update the card",
+      fix_label: differs ? "Fix it, update the card" : "Fix it, add the missing info",
       fingerprint: [c.id, normEmail(c.email), normPhone(c.phone), newEmail, normPhone(newPhone)],
     });
   };
+  // Stored lead alert blocks first: the strongest evidence in the app.
+  // Only labeled blocks count, so a digest can never mix two people.
+  for (const alert of user.lead_alerts || []) {
+    if (!alert.name || !alert.labeled) continue;
+    const c = contacts.find((x) => contactNameKey(x.name) === contactNameKey(alert.name));
+    if (c) suggestUpdate(c, alert.email, alert.phone, `A ${alert.source || "lead"} alert email`, alert.evidence || "");
+  }
   for (const sug of user.lead_suggestions || []) {
     if (sug.status !== "pending" || !sug.name) continue;
     const c = contacts.find((x) => contactNameKey(x.name) === contactNameKey(sug.name));
@@ -2156,6 +2186,14 @@ function clientCheckIssues(user) {
     suggestUpdate(c, textEmails(cand.label)[0] || "", (textPhones(cand.label)[0] || {}).raw || "", "A lead alert in your email");
   }
   for (const m of (user.scan_cache && user.scan_cache.emails) || []) {
+    if (/(zillow|realtor\.com|homes\.com|followupboss|sierrainteractive|northernmnre)/i.test(m.from || "")) {
+      const parsed = typeof parseLeadAlert === "function" ? parseLeadAlert({ from: m.from, subject: m.subject, snippet: m.snippet }) : null;
+      if (parsed && parsed.labeled && parsed.name) {
+        const c = contacts.find((x) => contactNameKey(x.name) === contactNameKey(parsed.name));
+        if (c) suggestUpdate(c, parsed.email, parsed.phone, `A ${parsed.source} alert email`, parsed.evidence);
+      }
+      continue;
+    }
     const fromMatch = String(m.from || "").match(/^\s*"?([^"<]+?)"?\s*<([^>]+)>/);
     if (!fromMatch || AUTOMATED_FROM.test(m.from || "")) continue;
     const c = contacts.find((x) => contactNameKey(x.name) === contactNameKey(fromMatch[1]));
@@ -2166,7 +2204,10 @@ function clientCheckIssues(user) {
 function runClientInfoCheck(user, nowMs = Date.now(), opts = {}) {
   if (!clientCheckOn(user)) return { ran: false, pending: (user.client_checks || []).filter((x) => x.status === "pending") };
   const today = new Date(nowMs).toLocaleDateString("en-CA", { timeZone: DEFAULT_TZ });
-  if (!opts.force && user.client_check_last_run === today) {
+  // Version 2 tightened the rules to real mix-ups only. Recompute once
+  // even if today's check already ran, so old false flags disappear.
+  // Dismissed flags stay dismissed, matched by key below.
+  if (!opts.force && user.client_check_last_run === today && user.client_check_version === 2) {
     return { ran: false, pending: (user.client_checks || []).filter((x) => x.status === "pending") };
   }
   const existing = new Map((user.client_checks || []).map((x) => [x.key, x]));
@@ -2182,6 +2223,7 @@ function runClientInfoCheck(user, nowMs = Date.now(), opts = {}) {
     };
   }).slice(0, 200);
   user.client_check_last_run = today;
+  user.client_check_version = 2;
   return { ran: true, pending: user.client_checks.filter((x) => x.status === "pending") };
 }
 function applyClientCheckFix(user, check) {
@@ -2189,7 +2231,6 @@ function applyClientCheckFix(user, check) {
   if (!c || !check.fix) return false;
   if (check.fix.type === "clean_description") {
     c.stage_why = cleanContactDescription(c, c.stage_why);
-    c.note = cleanContactDescription(c, c.note);
     return true;
   }
   if (check.fix.type === "update_contact") {
@@ -4257,7 +4298,7 @@ const server = http.createServer(async (req, res) => {
           <h2>Client info check</h2>
           <div class="card">
           <label><input type="checkbox" name="client_info_check"${chk(prefs.client_info_check)}> Check my clients' info once a day</label><br>
-          <span class="muted">Once a day the app cross-checks names, emails, and phone numbers for mix-ups, like one person's email on another person's card. Anything suspicious shows in Notifications for your OK. It never changes a client's info on its own.</span>
+          <span class="muted">Once a day the app checks cards against your lead alert emails, where name, email, and phone arrive together, and flags real mix-ups only, like one person's email on another person's card, or an alert showing different or missing contact info for the same person. Nickname or business emails, couples sharing a phone or email, and notes mentioning other people never flag. Anything it finds shows in Notifications for your OK. It never changes a client's info on its own.</span>
           </div>
           <h2>Suggested replies</h2>
           <div class="card">
