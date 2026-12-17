@@ -147,6 +147,24 @@ function esc(s) {
 function plain(s) {
   return String(s ?? "").replace(/<[^>]+>/g, "").replace(/&nbsp;/gi, " ").replace(/\s+/g, " ").trim();
 }
+// Phone links that work on desktop too. A bare sms: link dead-ends (blank
+// page) on a computer with no messaging app, so texting goes through
+// WhatsApp, with the phone's own text app kept as a second option on leads.
+function phoneDigits(phone) {
+  const main = String(phone ?? "").split(/\b(?:ext\.?|x)\s*\d+\s*$/i)[0];
+  let digits = main.replace(/\D/g, "");
+  if (digits.length === 10) digits = "1" + digits;
+  if (digits.length < 11 || digits.length > 15) return "";
+  return digits;
+}
+function whatsappLink(phone) {
+  const digits = phoneDigits(phone);
+  return digits ? `https://wa.me/${digits}` : "https://web.whatsapp.com/";
+}
+function smsLink(phone) {
+  const digits = phoneDigits(phone);
+  return digits ? `sms:+${digits}` : "";
+}
 function page(title, body) {
   return `<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
@@ -3073,7 +3091,7 @@ const server = http.createServer(async (req, res) => {
           <a class="tile" href="/app/deals">${badge(openDeals.length)}<div class="tic">💰</div><div class="tname">Deals and money</div><div class="tsub">${openDeals.length ? `${moneyFmt(expectedShare)} expected from ${openDeals.length} open deal${openDeals.length === 1 ? "" : "s"}` : "Track deals, splits, and tax set-aside"}</div></a>
           <a class="tile" href="/app/connections"><div class="tic">🔗</div><div class="tname">Connections</div><div class="tsub">${esc([googleConnected(user) ? "Google" : "", msConnected(user) ? "Microsoft" : ""].filter(Boolean).join(" and ") || "Nothing")} connected${user.ai_key ? " · AI too" : ""}</div></a>
           <a class="tile" href="https://agent.showingtime.com" target="_blank" rel="noopener"><div class="stlogo">Showing<span>Time</span></div><div class="tname">Schedule a showing</div><div class="tsub">Opens ShowingTime in a new tab</div></a>
-          <a class="tile wide" href="sms:"><div class="tic">💬</div><div class="tname">Text messages</div><div class="tsub">Opens your messaging app</div></a>
+          <a class="tile wide" href="https://web.whatsapp.com/" target="_blank" rel="noopener"><div class="tic">💬</div><div class="tname">Text messages</div><div class="tsub">Opens WhatsApp in a new tab</div></a>
           <a class="tile wide" href="/app/settings"><div class="tic">⚙️</div><div class="tname">Settings</div><div class="tsub">Notifications, replies, out of office</div></a>
         </div>
       `));
@@ -3210,7 +3228,7 @@ const server = http.createServer(async (req, res) => {
           ${c.phone || c.email ? `<br>${c.phone ? `<a href="tel:${esc(c.phone)}">${esc(c.phone)}</a>` : ""}${c.phone && c.email ? " · " : ""}${c.email ? `<a href="mailto:${esc(c.email)}">${esc(c.email)}</a>` : ""}` : ""}
           ${c.stage === "purchased" && c.purchased_at ? `<br><span class="muted">Purchased ${esc(new Date(c.purchased_at).toLocaleDateString("en-US", { timeZone: DEFAULT_TZ }))}</span>` : ""}
           <div class="acts">
-            ${c.phone ? `<a class="btn" href="sms:${esc(c.phone)}">Text</a>` : ""}
+            ${c.phone ? `<a class="btn" href="${esc(whatsappLink(c.phone))}" target="_blank" rel="noopener">WhatsApp</a>${smsLink(c.phone) ? ` <a class="btn" href="${esc(smsLink(c.phone))}">Text app</a>` : ""}` : ""}
             <span data-folderwrap="${c.id}">${c.folder_url ? `<a class="btn" href="${esc(acctLink(c.folder_url, user))}" target="_blank" rel="noopener">📁 Folder</a> <label class="btn">Add file<input type="file" data-fileinput="${c.id}" style="display:none"></label>` : `<form class="ifl" method="post" action="/api/contacts/folder" data-folderform="1"><input type="hidden" name="id" value="${c.id}"><button class="btn" type="submit">Create folder</button></form>`}</span>
             ${c.is_new ? `<form class="ifl" method="post" action="/api/contacts/contacted" data-done="Marked contacted"><input type="hidden" name="id" value="${c.id}"><button class="btn" type="submit">Mark contacted</button></form>` : ""}
             ${c.is_new ? `<form class="ifl" method="post" action="/api/contacts/dismiss" data-done="Dismissed"><input type="hidden" name="id" value="${c.id}"><button class="btn" type="submit">Dismiss</button></form>` : ""}
