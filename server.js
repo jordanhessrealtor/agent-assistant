@@ -165,6 +165,19 @@ function smsLink(phone) {
   const digits = phoneDigits(phone);
   return digits ? `sms:+${digits}` : "";
 }
+// A text check-in or intro opens WhatsApp with the words already filled in.
+// The agent reviews and sends it there, so the app never claims it sent.
+// An unusable number falls back to WhatsApp home, never a dead end.
+function whatsappTextLink(phone, text) {
+  const digits = phoneDigits(phone);
+  if (!digits) return "https://web.whatsapp.com/";
+  return `https://wa.me/${digits}?text=${encodeURIComponent(text || "")}`;
+}
+// Email wording trimmed for a text: no subject, tighter spacing, sign-off
+// on one line.
+function textBody(body) {
+  return String(body || "").replace(/\r\n/g, "\n").replace(/\n{3,}/g, "\n\n").replace(/Take care,\n/g, "Take care, ").trim();
+}
 function page(title, body) {
   return `<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
@@ -3287,9 +3300,12 @@ const server = http.createServer(async (req, res) => {
             ${c.is_new ? `<form class="ifl" method="post" action="/api/contacts/dismiss" data-done="Dismissed"><input type="hidden" name="id" value="${c.id}"><button class="btn" type="submit">Dismiss</button></form>` : ""}
           </div>
           ${c.email ? (() => { const d = sendDraft(user, `email:${c.id}`); return `<details${d ? " open" : ""}><summary>Email</summary>${d ? `<p><strong>That email did not send.</strong> <span class="muted">Your words are saved here. Try again.</span></p>` : ""}<form method="post" action="/api/contacts/email"><input type="hidden" name="id" value="${c.id}"><input type="hidden" name="kind" value="email"><input type="text" name="subject" placeholder="Subject" value="${d ? esc(d.subject) : ""}"><textarea name="body" rows="5" id="email-${c.id}" placeholder="Write your email">${d ? esc(d.body) : ""}</textarea><button class="btn" type="button" data-mic="email-${c.id}">🎤 Speak</button> <button class="btn primary" type="submit">Send email</button></form></details>`; })() : ""}
-          ${c.email ? (() => { const ck = defaultCheckin(user, c); const d = sendDraft(user, `checkin:${c.id}`); return `<details${d ? " open" : ""}><summary>Check in</summary>${d ? `<p><strong>That check-in did not send.</strong> <span class="muted">Your words are saved here. Try again.</span></p>` : ""}<form method="post" action="/api/contacts/email"><input type="hidden" name="id" value="${c.id}"><input type="hidden" name="kind" value="checkin"><input type="text" name="subject" value="${esc(d && d.subject ? d.subject : ck.subject)}"><textarea name="body" rows="7" id="checkin-${c.id}">${esc(d ? d.body : ck.body)}</textarea><button class="btn" type="button" data-mic="checkin-${c.id}">🎤 Speak</button> <button class="btn primary" type="submit">Send check-in</button></form></details>`; })() : ""}
+          ${c.email ? (() => { const ck = defaultCheckin(user, c); const d = sendDraft(user, `checkin:${c.id}`); return `<details${d ? " open" : ""}><summary>Check in by email</summary>${d ? `<p><strong>That check-in did not send.</strong> <span class="muted">Your words are saved here. Try again.</span></p>` : ""}<form method="post" action="/api/contacts/email"><input type="hidden" name="id" value="${c.id}"><input type="hidden" name="kind" value="checkin"><input type="text" name="subject" value="${esc(d && d.subject ? d.subject : ck.subject)}"><textarea name="body" rows="7" id="checkin-${c.id}">${esc(d ? d.body : ck.body)}</textarea><button class="btn" type="button" data-mic="checkin-${c.id}">🎤 Speak</button> <button class="btn primary" type="submit">Send check-in email</button></form></details>`; })() : ""}
           ${c.is_new && c.email ? (() => { const d = sendDraft(user, `intro:${c.id}`); return `<details${d ? " open" : ""}><summary>Send the intro email</summary>${d ? `<p><strong>That intro email did not send.</strong> <span class="muted">Your words are saved here. Try again.</span></p>` : ""}<form method="post" action="/api/contacts/intro"><input type="hidden" name="id" value="${c.id}"><textarea name="body" rows="6">${esc(d ? d.body : defaultIntro(user, c))}</textarea><button class="btn primary" type="submit">Send intro email</button></form></details>`; })() : ""}
-          ${c.is_new && !c.email ? `<p class="muted">No email on file, so no intro email. Call or text them, then tap Mark contacted.</p>` : ""}
+          ${c.phone ? (() => { const msg = textBody(defaultCheckin(user, c).body); const digits = phoneDigits(c.phone); return `<details><summary>Check in by text</summary><textarea rows="6" id="checkin-text-${c.id}">${esc(msg)}</textarea><a class="btn primary" href="${esc(whatsappTextLink(c.phone, msg))}" target="_blank" rel="noopener" data-wa-for="checkin-text-${c.id}" data-wa-base="${digits ? `https://wa.me/${digits}` : "https://web.whatsapp.com/"}">Open in WhatsApp</a> <span class="muted">${digits ? "Review it in WhatsApp and send it there." : "That phone number looks incomplete, so this opens WhatsApp home. Copy the words above, or fix the number under Edit."}</span></details>`; })() : ""}
+          ${c.is_new && c.phone ? (() => { const msg = textBody(defaultIntro(user, c)); const digits = phoneDigits(c.phone); return `<details><summary>Send the intro by text</summary><textarea rows="5" id="intro-text-${c.id}">${esc(msg)}</textarea><a class="btn primary" href="${esc(whatsappTextLink(c.phone, msg))}" target="_blank" rel="noopener" data-wa-for="intro-text-${c.id}" data-wa-base="${digits ? `https://wa.me/${digits}` : "https://web.whatsapp.com/"}">Open in WhatsApp</a> <span class="muted">${digits ? "Review it in WhatsApp and send it there, then tap Mark contacted." : "That phone number looks incomplete, so this opens WhatsApp home. Copy the words above, or fix the number under Edit."}</span></details>`; })() : ""}
+          ${c.is_new && !c.email && c.phone ? `<p class="muted">No email on file, so the intro goes by text instead.</p>` : ""}
+          ${c.is_new && !c.email && !c.phone ? `<p class="muted">No email or phone on file yet. Add one under Edit, then send the intro.</p>` : ""}
           <details><summary>Edit</summary><form method="post" action="/api/contacts/edit" data-done="Lead saved"><input type="hidden" name="id" value="${c.id}"><input type="text" name="name" value="${esc(c.name)}"><input type="tel" name="phone" value="${esc(c.phone)}" placeholder="Phone"><input type="email" name="email" value="${esc(c.email)}" placeholder="Email"><select name="source">${sourceOptions(c.source)}</select><input type="text" name="note" value="${esc(c.note)}" placeholder="What they asked about"><button class="btn primary" type="submit">Save changes</button></form></details>
           <div class="acts">
             <form class="ifl" method="post" action="/api/contacts/stage" data-done="Stage saved"><input type="hidden" name="id" value="${c.id}"><select name="stage">${stageOptions(c)}</select> <button class="btn" type="submit">Set stage</button></form>
@@ -3348,6 +3364,7 @@ const server = http.createServer(async (req, res) => {
         <div id="aa-toast" style="position:fixed;left:50%;bottom:84px;transform:translate(-50%,16px);opacity:0;transition:opacity .25s ease,transform .25s ease;background:#1f2a44;color:#fff;padding:10px 18px;border-radius:999px;font-size:15px;z-index:60;pointer-events:none;box-shadow:0 4px 14px rgba(0,0,0,.25)"></div>
         <script>
 
+        document.querySelectorAll("[data-wa-for]").forEach(function (a) { var ta = document.getElementById(a.getAttribute("data-wa-for")); if (!ta) return; var base = a.getAttribute("data-wa-base") || ""; if (base.indexOf("wa.me") === -1) return; ta.addEventListener("input", function () { a.href = base + "?text=" + encodeURIComponent(ta.value); }); });
         var si = document.getElementById("lead-search");
         if (si) { si.addEventListener("input", function () { var q = si.value.toLowerCase(); document.querySelectorAll(".ccard").forEach(function (el) { el.style.display = !q || (el.getAttribute("data-q") || "").indexOf(q) >= 0 ? "" : "none"; }); }); }
         function aaToast(msg) { var t = document.getElementById("aa-toast"); if (!t) return; t.textContent = msg; t.style.opacity = "1"; t.style.transform = "translate(-50%, 0)"; clearTimeout(t._h); t._h = setTimeout(function () { t.style.opacity = "0"; t.style.transform = "translate(-50%, 16px)"; }, 2000); }
