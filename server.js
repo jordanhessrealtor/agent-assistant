@@ -244,6 +244,8 @@ function page(title, body) {
   .titem.showing::before { left: -28px; }
   .ttime { font-weight: 800; color: #0a1f3c; }
   .gapline { opacity: 0.7; font-size: 0.9rem; padding: 6px 0; }
+  .forecast { border-left: 4px solid #c9a227; }
+  .forecast .nowline { font-weight: 700; color: #8a6d00; }
   .tile.wide { grid-column: span 2; text-align: center; }
   .mailbody { white-space: pre-wrap; overflow-wrap: anywhere; word-break: break-word; min-width: 0; margin-top: 10px; font-size: 0.95rem; }
   details { margin-top: 8px; } details summary { cursor: pointer; }
@@ -1151,6 +1153,42 @@ function briefGapLabel(mins) {
   return h + " hr" + (m ? " " + m + " min" : "") + " free";
 }
 // BRIEF_END
+
+// ---------- Next 4 hours forecast ----------
+// Jordan, Dec 16, 2026: quick glance at the next 4 hours from the exact
+// moment the home page is opened, rolling forward every hour.
+// FORECAST_START
+function forecastWindow(events, nowMs) {
+  const start = nowMs == null ? Date.now() : nowMs;
+  const end = start + 4 * 3600000;
+  const timed = [], allDay = [];
+  for (const ev of events || []) {
+    if (ev && ev.start && ev.start.dateTime) {
+      const s = new Date(ev.start.dateTime).getTime();
+      const e = ev.end && ev.end.dateTime ? new Date(ev.end.dateTime).getTime() : s + 3600000;
+      if (isFinite(s) && isFinite(e) && e > start && s < end) timed.push({ ev, s, e, now: s <= start });
+    } else if (ev && ev.start && ev.start.date) {
+      const day = briefDayKey(start);
+      const endDay = briefDayKey(end);
+      const evEnd = ev.end && ev.end.date ? String(ev.end.date).slice(0, 10) : briefShiftDay(String(ev.start.date).slice(0, 10), 1);
+      if (String(ev.start.date).slice(0, 10) <= endDay && day < evEnd) allDay.push(ev);
+    }
+  }
+  timed.sort((a, b) => a.s - b.s);
+  const gaps = [];
+  let busyUntil = start;
+  for (const x of timed) {
+    const from = Math.max(busyUntil, start), to = Math.min(x.s, end);
+    if (to - from >= 30 * 60000) gaps.push({ from, to, mins: Math.round((to - from) / 60000), before: x.ev });
+    busyUntil = Math.max(busyUntil, Math.min(x.e, end));
+  }
+  if (end - busyUntil >= 30 * 60000) gaps.push({ from: busyUntil, to: end, mins: Math.round((end - busyUntil) / 60000), before: null });
+  const nextAfter = (events || []).filter((ev) => ev && ev.start && ev.start.dateTime)
+    .map((ev) => ({ ev, s: new Date(ev.start.dateTime).getTime() }))
+    .filter((x) => isFinite(x.s) && x.s >= end).sort((a, b) => a.s - b.s)[0] || null;
+  return { start, end, timed, allDay, gaps, nextAfter };
+}
+// FORECAST_END
 
 // ---------- automatic lead detection ----------
 // LEAD_PARSE_START
@@ -3482,6 +3520,38 @@ const server = http.createServer(async (req, res) => {
           const t = new Date(iso).getTime();
           return isNaN(t) || t > nowMs2;
         });
+        // Next 4 hours, from this exact moment. Pull tomorrow too when the
+        // window crosses midnight or nothing is left today, so the glance
+        // and the next-event line stay true late at night.
+        let forecastEvents = events;
+        const fcEnd = nowMs2 + 4 * 3600000;
+        if (serviceConnected(user, "calendar") && (briefDayKey(fcEnd) !== briefDayKey(nowMs2) || !events.some((ev) => ev.start && ev.start.dateTime && new Date(ev.start.dateTime).getTime() >= nowMs2))) {
+          try {
+            const tk = briefShiftDay(briefDayKey(nowMs2), 1);
+            const byDayF = await calMonth(store, user, Number(tk.slice(0, 4)), Number(tk.slice(5, 7)));
+            forecastEvents = [...events, ...(byDayF[tk] || [])];
+          } catch {}
+        }
+        const fc = forecastWindow(forecastEvents, nowMs2);
+        const fcTime = (ms) => new Date(ms).toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit", timeZone: DEFAULT_TZ });
+        const fcGapBefore = new Map(fc.gaps.filter((g) => g.before).map((g) => [g.before, g]));
+        const fcTailGap = fc.gaps.find((g) => !g.before);
+        const fcOverlaps = (user.prefs || {}).overlap_warnings_optin === true ? overlapPairs(fc.timed.map((x) => x.ev)) : [];
+        const forecastCard = !serviceConnected(user, "calendar")
+          ? `<h2>Next 4 hours</h2>` + connectCard("Connect Google Calendar or Outlook to see your next 4 hours.", "Connect it on Connections and this section shows what is coming up from right now, rolling forward every hour.", "calendar")
+          : `<div class="card forecast"><strong>🕐 Next 4 hours</strong> <span class="muted">${esc(fcTime(fc.start))} to ${esc(fcTime(fc.end))}</span>`
+            + (fc.allDay.length ? `<br><span class="muted">📌 All day: ${fc.allDay.map((ev) => esc(ev.summary || "(no title)")).join(" · ")}</span>` : "")
+            + (fc.timed.length ? `<div class="timeline">` + fc.timed.map((x) => {
+                const sh = showingInfo(user, x.ev);
+                const gap = fcGapBefore.get(x.ev);
+                const gapHtml = gap ? `<div class="gapline">☕ ${esc(briefGapLabel(gap.mins))} ${gap.from <= fc.start ? "right now" : "before this"}</div>` : "";
+                const when = `${x.now ? `<span class="nowline">Now</span> · ` : ""}${esc(fcTime(x.s))} to ${esc(fcTime(x.e))}`;
+                if (sh) return `${gapHtml}<div class="titem showing"><span class="ttime">${when}</span><br><strong>🏠 Showing: ${esc(sh.address)}</strong>${sh.buyer ? `<br><span class="muted">With: ${esc(sh.buyer)}</span>` : ""}${sh.lock ? `<br>🔑 Access: <strong>${esc(sh.lock)}</strong>` : ""}</div>`;
+                return `${gapHtml}<div class="titem"><span class="ttime">${when}</span><br><strong>${esc(x.ev.summary || "(no title)")}</strong>${x.ev.location ? `<br><span class="muted">📍 ${esc(x.ev.location)}</span>` : ""}</div>`;
+              }).join("") + `</div>` + (fcTailGap ? `<div class="gapline">☕ ${esc(briefGapLabel(fcTailGap.mins))} after that</div>` : "")
+              : `<br><span class="muted">Nothing scheduled in the next 4 hours.${fc.nextAfter ? ` Next up: ${esc(fc.nextAfter.ev.summary || "(no title)")} at ${esc(fcTime(fc.nextAfter.s))}.` : ""}</span>`)
+            + (fcOverlaps.length ? `<br><span class="muted">⚠️ Overlapping: ${fcOverlaps.map(([a, b]) => `${esc(a.summary || "(no title)")} and ${esc(b.summary || "(no title)")}`).join("; ")}</span>` : "")
+            + `</div><script>(function(){var now=new Date();var next=new Date(now);next.setMinutes(0,5,0);next.setHours(next.getHours()+1);setTimeout(function(){var a=document.activeElement;var typing=a&&/INPUT|TEXTAREA|SELECT/.test(a.tagName);if(!typing&&!document.hidden)location.reload();},Math.max(5000,next-now));})();</script>`;
         return sendApp(page("Today", `
         <p class="eyebrow">${esc(dateLine)}</p>
         <h1>${greeting}, ${firstName}</h1>
@@ -3489,6 +3559,7 @@ const server = http.createServer(async (req, res) => {
         ${errCard}
         ${notes.length ? `<div class="ghostwrap"><img class="ghostwave" id="ghost" src="/logo.webp" alt="Your assistant"><a class="banner" href="${notes[0].href}"><span class="btitle">${esc(notes[0].title)}</span><br><span class="muted">${esc(notes[0].sub)}</span>${notes.length > 1 ? `<br><span class="muted">+${notes.length - 1} more waiting</span>` : ""}</a></div><script>(function () { var g = document.getElementById("ghost"); if (!g) return; if (window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches) return; var moves = ["move-wave", "move-bounce", "move-tip"]; function play() { var m = moves[Math.floor(Math.random() * moves.length)]; g.classList.remove("move-wave", "move-bounce", "move-tip"); void g.offsetWidth; g.classList.add(m); setTimeout(play, 2600 + Math.random() * 3400); } setTimeout(play, 700); })();</script>` : `<div class="banner allclear"><span class="btitle">All caught up</span><br><span class="muted">Nothing needs you right now.</span></div>`}
         <p><a class="btn ${notes.length ? "primary" : ""}" href="/app/notifications">🔔 Notifications${notes.length ? ` · ${notes.length} waiting` : ""}</a></p>
+        ${forecastCard}
         ${showingCard}
         ${overlapCard}
         ${dealDueCard}
