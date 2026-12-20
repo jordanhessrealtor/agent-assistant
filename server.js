@@ -194,117 +194,125 @@ function page(title, body) {
   return `<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Sora:wght@600;800&display=swap" rel="stylesheet">
 <link rel="manifest" href="/manifest.webmanifest">
 <link rel="apple-touch-icon" href="/apple-touch-icon.png">
 <link rel="icon" type="image/png" sizes="192x192" href="/icon-192.png">
-<meta name="theme-color" content="#0a1f3c">
+<meta name="theme-color" content="#f4efe6">
 <title>${esc(title)}</title>
 <style>
-  :root { color-scheme: light; }
-  body { font-family: system-ui, -apple-system, sans-serif; margin: 0; padding: 20px 20px 96px; max-width: 640px; margin-inline: auto; line-height: 1.45; background: #f7f3ec; color: #1c2430; }
-  a { color: #14509e; }
-  h1 { font-size: 1.5rem; margin: 0.2em 0; } h2 { font-size: 1.1rem; margin-top: 1.4em; }
-  .eyebrow { text-transform: uppercase; letter-spacing: 0.08em; font-size: 0.75rem; color: #8a7f63; font-weight: 700; }
-  .card { background: #ffffff; border: 1px solid #eadfce; border-radius: 14px; padding: 14px 16px; margin: 10px 0; box-shadow: 0 2px 8px rgba(10,31,60,0.05); }
-  .btn { display: inline-block; padding: 12px 18px; border-radius: 10px; border: 1px solid #ddd3ba; background: #ffffff; color: #1c2430; text-decoration: none; font-weight: 600; }
-  .btn.working { background: #c9a227 !important; border-color: #c9a227 !important; color: #1c2430 !important; }
-  button, .btn, summary, select, input[type="checkbox"], input[type="radio"] { cursor: pointer; }
-  .btn.primary { background: #0a1f3c; color: #fff; border-color: #0a1f3c; }
-  .auth { max-width: 420px; margin: 5vh auto 0; text-align: center; }
-  .brand { font-family: "Sora", system-ui, sans-serif; font-weight: 800; font-size: 2.1rem; letter-spacing: -0.02em; margin: 0.1em 0 0; }
-  .brand .accent { color: #1a73e8; }
-  .tagline { font-family: "Sora", system-ui, sans-serif; font-weight: 600; font-size: 1.02rem; opacity: 0.85; margin: 0.35em 0 0.8em; }
-  .offers { font-family: "Sora", system-ui, sans-serif; font-weight: 700; font-size: 1.05rem; text-align: center; margin: 1.8em 0 0.4em; }
-  .gbtn { display: flex; align-items: center; justify-content: center; gap: 12px; width: 100%; padding: 13px 18px; margin-top: 18px; border-radius: 10px; border: 1px solid #dadce0; background: #fff; color: #1f1f1f; font-weight: 600; font-size: 1rem; text-decoration: none; box-sizing: border-box; }
-  .gbtn svg { width: 20px; height: 20px; flex: none; }
-  .or { display: flex; align-items: center; gap: 12px; margin: 20px 0 4px; opacity: 0.7; font-size: 0.8rem; }
-  .or::before, .or::after { content: ""; flex: 1; border-top: 1px solid rgba(127,127,127,0.4); }
-  .muted { opacity: 0.75; font-size: 0.9rem; }
-  .tiles { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-top: 14px; }
-  .tile { position: relative; display: block; border: 1px solid #eadfce; border-radius: 16px; padding: 18px 16px; text-decoration: none; color: inherit; background: #ffffff; box-shadow: 0 2px 8px rgba(10,31,60,0.05); }
-  .tile .tic { font-size: 1.7rem; line-height: 1; }
-  .tile .tname { font-family: "Sora", system-ui, sans-serif; font-weight: 700; font-size: 1.05rem; margin-top: 8px; }
-  .tile .tsub { opacity: 0.75; font-size: 0.85rem; margin-top: 2px; }
-  .badge { position: absolute; top: 10px; right: 10px; background: #d93025; color: #fff; border-radius: 999px; min-width: 23px; height: 23px; display: flex; align-items: center; justify-content: center; font-size: 0.78rem; font-weight: 700; padding: 0 6px; box-sizing: border-box; }
-  .note { display: block; background: #ffffff; border: 1px solid #eadfce; border-left: 4px solid #c9a227; border-radius: 12px; padding: 12px 14px; margin: 10px 0; text-decoration: none; color: inherit; box-shadow: 0 2px 8px rgba(10,31,60,0.05); }
-  .banner { display: block; background: #ffffff; border: 1px solid #eadfce; border-left: 6px solid #c9a227; border-radius: 12px; padding: 16px; margin: 12px 0; text-decoration: none; color: inherit; box-shadow: 0 2px 8px rgba(10,31,60,0.06); }
-  .banner .btitle { font-size: 1.12rem; font-weight: 700; }
-  .banner.allclear { border-left-color: #188038; }
-  .note .ntitle { font-weight: 600; }
-  .briefbtn { display: block; text-align: center; font-size: 1.08rem; padding: 16px 18px; margin: 12px 0; }
-  .briefsum { font-size: 1.05rem; }
-  .timeline { border-left: 3px solid #eadfce; margin: 8px 0 8px 6px; padding-left: 16px; }
-  .titem { position: relative; padding: 10px 0; border-bottom: 1px solid #f0e7d6; }
-  .titem:last-child { border-bottom: none; }
-  .titem::before { content: ""; position: absolute; left: -22px; top: 16px; width: 9px; height: 9px; border-radius: 999px; background: #c9a227; }
-  .titem.showing { background: #fff8e6; border: 1px solid #eadfce; border-radius: 12px; padding: 12px; margin: 8px 0; }
-  .titem.showing::before { left: -28px; }
-  .ttime { font-weight: 800; color: #0a1f3c; }
-  .gapline { opacity: 0.7; font-size: 0.9rem; padding: 6px 0; }
-  .forecast { border-left: 4px solid #c9a227; }
-  .forecast .nowline { font-weight: 700; color: #8a6d00; }
-  .tile.wide { grid-column: span 2; text-align: center; }
-  .mailpill { display:inline-block; padding:2px 10px; border-radius:999px; background:#0a1f3c; color:#fff; font-size:0.78rem; font-weight:700; margin-right:6px; }
-  .mailpill.hot { background:#b3261e; } .mailpill.gold { background:#c9a227; color:#1c2430; } .mailpill.soft { background:#efe6d0; color:#5c4d1f; }
-  .mailwhat { margin-top:8px; } .mailaction { margin-top:6px; font-weight:600; } .mailfacts { margin-top:4px; font-size:0.92rem; opacity:0.85; }
-  .mailbody { white-space: pre-wrap; overflow-wrap: anywhere; word-break: break-word; min-width: 0; margin-top: 10px; font-size: 0.95rem; }
-  details { margin-top: 8px; } details summary { cursor: pointer; }
-  .logo-hero { width: 110px; height: 110px; border-radius: 26px; }
-  .brandrow { display: flex; align-items: center; gap: 8px; text-decoration: none; color: inherit; font-family: "Sora", system-ui, sans-serif; font-weight: 700; }
-  .brandrow img { width: 30px; height: 30px; border-radius: 8px; }
-  .ghostwrap { display: flex; gap: 12px; align-items: stretch; margin: 12px 0; }
-  .ghostwrap .banner { flex: 1; margin: 0; }
-  .ghostwave { width: 74px; height: 74px; border-radius: 18px; align-self: center; transform-origin: 50% 85%; }
-  .ghostwave.move-wave { animation: gwave 1.4s ease-in-out; }
-  .ghostwave.move-bounce { animation: gbounce 1.1s ease-in-out; }
-  .ghostwave.move-tip { animation: gtip 1.5s ease-in-out; }
-  @keyframes gwave { 0%, 100% { transform: rotate(0); } 20% { transform: rotate(-7deg); } 45% { transform: rotate(7deg); } 70% { transform: rotate(-5deg); } }
-  @keyframes gbounce { 0%, 100% { transform: translateY(0); } 30% { transform: translateY(-11px); } 55% { transform: translateY(0); } 75% { transform: translateY(-5px); } }
-  @keyframes gtip { 0%, 100% { transform: rotate(0) translateY(0); } 30%, 60% { transform: rotate(11deg) translateY(2px); } 80% { transform: rotate(-3deg); } }
-  @media (prefers-reduced-motion: reduce) { .ghostwave { animation: none !important; } }
-  .calgrid { display: grid; grid-template-columns: repeat(7, 1fr); gap: 4px; margin: 10px 0; }
-  .caldow { text-align: center; font-size: 0.75rem; opacity: 0.65; padding: 2px 0; }
-  .calcell { position: relative; display: block; text-align: center; padding: 9px 0 7px; border: 1px solid #eadfce; background: #ffffff; border-radius: 9px; text-decoration: none; color: inherit; font-weight: 600; }
-  .calcell.empty { border: none; }
-  .calcell.today { border-color: #c9a227; border-width: 2px; }
-  .calcell.sel { background: #0a1f3c; color: #fff; }
-  .caln { position: absolute; top: 2px; right: 5px; font-size: 0.68rem; font-weight: 700; opacity: 0.85; }
-  .stlogo { font-family: "Sora", system-ui, sans-serif; font-weight: 800; font-size: 1.65rem; letter-spacing: -0.5px; color: #0b5cad; }
-  .stlogo span { color: #57b6e5; }
-  .tile .stlogo { font-size: 1.12rem; letter-spacing: -0.3px; }
-  .back { text-decoration: none; font-size: 0.95rem; }
-  ul { padding-left: 1.1em; } li { margin: 0.35em 0; }
-  input[type=email], input[type=text], input[type=number], input[type=search], input[type=url], input[type=password], input[type=datetime-local], input[type=date], input[type=time], input[type=tel], textarea, select { width: 100%; padding: 10px; border-radius: 8px; border: 1px solid #ddd3ba; background: #ffffff; color: #1c2430; box-sizing: border-box; font: inherit; margin: 4px 0; }
-  textarea { margin: 8px 0; }
-  form.inline { display: flex; gap: 8px; } form.inline input { flex: 1; }
-  label.flabel { display: block; margin: 10px 0 2px; font-weight: 600; }
-  .linkrow { display: flex; gap: 8px; align-items: stretch; } .linkrow input { flex: 1; min-width: 0; }
-  form.ifl { display: inline; }
-  .acts { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-top: 8px; }
-  .acts select { width: auto; }
-  .row { display: flex; justify-content: space-between; gap: 12px; align-items: baseline; }
-  .done { text-decoration: line-through; opacity: 0.6; }
-  .tabbar { position: fixed; left: 50%; transform: translateX(-50%); bottom: 10px; width: min(608px, calc(100% - 20px)); background: #0a1f3c; border-radius: 18px; display: flex; justify-content: space-around; padding: 8px 4px calc(8px + env(safe-area-inset-bottom)); box-shadow: 0 10px 30px rgba(10,31,60,0.35); z-index: 50; box-sizing: border-box; }
-  .tabbar a { color: #aebdd0; text-decoration: none; font-size: 0.68rem; text-align: center; padding: 4px 8px; line-height: 1.25; }
-  .tabbar a .tic2 { font-size: 1.15rem; display: block; }
-  .tabbar a.on { color: #ffffff; font-weight: 700; }
-  .bellwrap { position: relative; display: inline-block; }
-  .bellbtn { position: relative; width: 44px; height: 44px; border-radius: 999px; border: 1px solid #ddd3ba; background: #ffffff; font-size: 1.25rem; line-height: 1; box-shadow: 0 2px 8px rgba(10,31,60,0.08); }
-  .bellbadge { position: absolute; top: -5px; right: -5px; background: #d93025; color: #fff; border: 2px solid #f7f3ec; border-radius: 999px; min-width: 22px; height: 22px; display: flex; align-items: center; justify-content: center; font-size: 0.72rem; font-weight: 800; padding: 0 5px; box-sizing: border-box; }
-  .bellpanel { position: absolute; right: 0; top: 52px; width: min(380px, calc(100vw - 40px)); max-height: min(70vh, 560px); overflow-y: auto; background: #ffffff; border: 1px solid #eadfce; border-radius: 16px; box-shadow: 0 18px 44px rgba(10,31,60,0.28); z-index: 60; padding: 10px; box-sizing: border-box; text-align: left; }
-  .bellpanel[hidden] { display: none; }
-  .bellhead { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 4px 6px 8px; }
-  .bellitem { display: block; padding: 10px; border-top: 1px solid #f0e7d6; text-decoration: none; color: inherit; border-radius: 10px; }
-  .bellitem:hover, .bellitem:focus { background: #fff8e6; }
-  .bellsrc { display: inline-block; font-size: 0.68rem; font-weight: 800; letter-spacing: 0.06em; text-transform: uppercase; color: #8a6d00; background: #fff3cf; border-radius: 999px; padding: 2px 8px; margin-bottom: 4px; }
-  .belltitle { font-weight: 700; display: block; }
-  .bellsub { opacity: 0.75; font-size: 0.88rem; display: block; overflow-wrap: anywhere; }
-  .belltime { opacity: 0.6; font-size: 0.78rem; display: block; margin-top: 2px; }
-  .bellclear { padding: 10px 6px 4px; border-top: 1px solid #f0e7d6; }
-  .toprow { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; }
+  :root { color-scheme: light; --ivory:#f4efe6; --paper:#fffdf8; --ink:#17202b; --ink2:#3d4754; --muted:#5f6a76; --line:#ddd2bd; --line2:#e7ddcb; --bronze:#8a6a35; --bronze2:#b08d4f; --dark:#17202b; --shadow:0 10px 28px rgba(80,65,35,.08); }
+  * { box-sizing: border-box; }
+  body { font-family: system-ui, -apple-system, "Segoe UI", sans-serif; margin:0; padding:28px 20px 112px; max-width:680px; margin-inline:auto; line-height:1.55; background:var(--ivory); color:var(--ink); font-size:16px; -webkit-font-smoothing:antialiased; }
+  a { color:var(--bronze); text-underline-offset:3px; }
+  h1 { font-family:Georgia,"Times New Roman",serif; font-weight:500; font-size:2.15rem; line-height:1.08; letter-spacing:-.01em; margin:.18em 0 .35em; }
+  h2 { font-family:Georgia,"Times New Roman",serif; font-weight:500; font-size:1.42rem; line-height:1.2; margin:1.7em 0 .55em; }
+  h3 { font-size:1.05rem; margin:1.2em 0 .4em; }
+  strong { font-weight:700; }
+  .eyebrow { text-transform:uppercase; letter-spacing:.22em; font-size:.68rem; color:var(--bronze); font-weight:800; margin:0; }
+  .card { background:var(--paper); border:1px solid var(--line); border-radius:18px; padding:20px; margin:14px 0; box-shadow:var(--shadow); overflow-wrap:anywhere; }
+  .btn { display:inline-flex; align-items:center; justify-content:center; gap:6px; min-height:46px; padding:11px 18px; border-radius:999px; border:1px solid var(--line); background:transparent; color:var(--ink); text-decoration:none; font-weight:650; font-size:.95rem; line-height:1.2; text-align:center; }
+  .btn:hover,.btn:focus { border-color:var(--bronze2); }
+  .btn.working { background:var(--bronze2) !important; border-color:var(--bronze2) !important; color:#fff !important; }
+  button,.btn,summary,select,input[type="checkbox"],input[type="radio"] { cursor:pointer; }
+  .btn.primary { background:var(--ink); color:var(--ivory); border-color:var(--ink); }
+  .btn.primary:hover,.btn.primary:focus { background:#232f3d; }
+  .auth { max-width:460px; margin:6vh auto 0; text-align:center; padding:34px 26px; background:var(--paper); border:1px solid var(--line); border-radius:24px; box-shadow:0 18px 44px rgba(80,65,35,.12); }
+  .brand { font-family:Georgia,"Times New Roman",serif; font-weight:500; font-size:2.7rem; line-height:1.05; letter-spacing:-.01em; margin:.25em 0 0; }
+  .brand .accent { color:var(--bronze); font-style:italic; }
+  .tagline { font-size:1rem; color:var(--ink2); margin:.7em auto 1em; max-width:34ch; }
+  .offers { font-family:Georgia,serif; font-weight:500; font-size:1.25rem; text-align:center; margin:1.8em 0 .4em; }
+  .gbtn { display:flex; align-items:center; justify-content:center; gap:12px; width:100%; min-height:54px; padding:14px 20px; margin-top:14px; border-radius:999px; border:1px solid var(--ink); background:var(--ink); color:var(--ivory); font-weight:700; font-size:1rem; text-decoration:none; }
+  .gbtn svg { width:20px; height:20px; flex:none; background:#fff; border-radius:50%; padding:2px; }
+  .or { display:flex; align-items:center; gap:12px; margin:22px 0 4px; color:var(--muted); font-size:.8rem; text-transform:uppercase; letter-spacing:.16em; }
+  .or::before,.or::after { content:""; flex:1; border-top:1px solid var(--line); }
+  .muted { color:var(--muted); font-size:.92rem; }
+  .tiles { display:grid; grid-template-columns:1fr 1fr; gap:14px; margin-top:20px; }
+  .tile { position:relative; display:block; border:1px solid var(--line); border-radius:18px; padding:20px 18px; text-decoration:none; color:inherit; background:var(--paper); box-shadow:var(--shadow); min-height:132px; }
+  .tile .tic { font-size:1.55rem; line-height:1; }
+  .tile .tname { font-family:Georgia,serif; font-weight:500; font-size:1.22rem; margin-top:12px; line-height:1.15; }
+  .tile .tsub { color:var(--muted); font-size:.86rem; margin-top:5px; line-height:1.45; }
+  .badge { position:absolute; top:12px; right:12px; background:var(--bronze2); color:#fff; border-radius:999px; min-width:24px; height:24px; display:flex; align-items:center; justify-content:center; font-size:.78rem; font-weight:800; padding:0 7px; }
+  .note { display:block; background:var(--paper); border:1px solid var(--line); border-left:3px solid var(--bronze2); border-radius:18px; padding:18px; margin:12px 0; text-decoration:none; color:inherit; box-shadow:var(--shadow); }
+  .banner { display:block; background:var(--dark); border:1px solid var(--dark); border-radius:20px; padding:22px; margin:16px 0; text-decoration:none; color:var(--ivory); box-shadow:0 16px 36px rgba(23,32,43,.18); }
+  .banner .muted { color:#cfd6de; }
+  .banner .btitle { font-family:Georgia,serif; font-size:1.45rem; font-weight:500; line-height:1.2; }
+  .banner.allclear { background:var(--paper); color:var(--ink); border-color:var(--line); border-left:3px solid #4d7c5f; }
+  .banner.allclear .muted { color:var(--muted); }
+  .note .ntitle { font-weight:700; }
+  .briefbtn { display:block; text-align:center; font-size:1.05rem; padding:16px 18px; margin:14px 0; }
+  .briefsum { font-size:1.05rem; }
+  .timeline { border-left:1px solid var(--line); margin:10px 0 10px 6px; padding-left:18px; }
+  .titem { position:relative; padding:12px 0; border-bottom:1px solid var(--line2); }
+  .titem:last-child { border-bottom:none; }
+  .titem::before { content:""; position:absolute; left:-23px; top:19px; width:9px; height:9px; border-radius:999px; background:var(--bronze2); box-shadow:0 0 0 4px var(--ivory); }
+  .titem.showing { background:#fbf6ea; border:1px solid var(--line); border-radius:16px; padding:14px; margin:10px 0; }
+  .titem.showing::before { left:-29px; }
+  .ttime { font-weight:800; color:var(--bronze); letter-spacing:.02em; }
+  .gapline { color:var(--muted); font-size:.9rem; padding:7px 0; }
+  .forecast { border-top:3px solid var(--bronze2); }
+  .forecast .nowline { font-weight:800; color:var(--bronze); }
+  .tile.wide { grid-column:span 2; text-align:center; min-height:0; }
+  .mailpill { display:inline-block; padding:3px 10px; border-radius:999px; background:#efe6d3; color:var(--ink2); font-size:.72rem; font-weight:800; letter-spacing:.05em; text-transform:uppercase; margin-right:6px; }
+  .mailpill.hot { background:#8f2d24; color:#fff; } .mailpill.gold { background:var(--bronze2); color:#fff; } .mailpill.soft { background:#efe6d3; color:var(--ink2); }
+  .mailwhat { margin-top:10px; } .mailaction { margin-top:7px; font-weight:700; } .mailfacts { margin-top:5px; font-size:.92rem; color:var(--muted); }
+  .mailbody { white-space:pre-wrap; overflow-wrap:anywhere; word-break:break-word; min-width:0; margin-top:12px; font-size:.96rem; }
+  details { margin-top:10px; } details summary { cursor:pointer; min-height:44px; }
+  .logo-hero { width:112px; height:112px; border-radius:28px; box-shadow:0 14px 32px rgba(23,32,43,.20); }
+  .brandrow { display:flex; align-items:center; gap:9px; text-decoration:none; color:inherit; font-family:Georgia,serif; font-weight:500; font-size:1.05rem; }
+  .brandrow img { width:32px; height:32px; border-radius:9px; }
+  .ghostwrap { display:flex; gap:14px; align-items:stretch; margin:16px 0; }
+  .ghostwrap .banner { flex:1; margin:0; }
+  .ghostwave { width:78px; height:78px; border-radius:20px; align-self:center; transform-origin:50% 85%; box-shadow:0 12px 28px rgba(23,32,43,.18); }
+  .ghostwave.move-wave { animation:gwave 1.4s ease-in-out; }
+  .ghostwave.move-bounce { animation:gbounce 1.1s ease-in-out; }
+  .ghostwave.move-tip { animation:gtip 1.5s ease-in-out; }
+  @keyframes gwave { 0%,100%{transform:rotate(0)} 20%{transform:rotate(-7deg)} 45%{transform:rotate(7deg)} 70%{transform:rotate(-5deg)} }
+  @keyframes gbounce { 0%,100%{transform:translateY(0)} 30%{transform:translateY(-11px)} 55%{transform:translateY(0)} 75%{transform:translateY(-5px)} }
+  @keyframes gtip { 0%,100%{transform:rotate(0) translateY(0)} 30%,60%{transform:rotate(11deg) translateY(2px)} 80%{transform:rotate(-3deg)} }
+  @media (prefers-reduced-motion:reduce) { .ghostwave{animation:none !important} }
+  .calgrid { display:grid; grid-template-columns:repeat(7,1fr); gap:5px; margin:12px 0; }
+  .caldow { text-align:center; font-size:.68rem; letter-spacing:.12em; text-transform:uppercase; color:var(--muted); padding:3px 0; }
+  .calcell { position:relative; display:block; text-align:center; padding:11px 0 9px; border:1px solid var(--line2); background:var(--paper); border-radius:12px; text-decoration:none; color:inherit; font-weight:650; min-height:46px; }
+  .calcell.empty { border:none; background:transparent; }
+  .calcell.today { border-color:var(--bronze2); box-shadow:inset 0 0 0 1px var(--bronze2); }
+  .calcell.sel { background:var(--ink); color:var(--ivory); border-color:var(--ink); }
+  .caln { position:absolute; top:3px; right:6px; font-size:.66rem; font-weight:800; color:var(--bronze); }
+  .calcell.sel .caln { color:#e8cf93; }
+  .stlogo { font-family:Georgia,serif; font-weight:500; font-size:1.65rem; color:var(--ink); }
+  .stlogo span { color:var(--bronze); font-style:italic; }
+  .tile .stlogo { font-size:1.25rem; }
+  .back { text-decoration:none; font-size:.92rem; font-weight:650; }
+  ul { padding-left:1.15em; } li { margin:.4em 0; }
+  input[type=email],input[type=text],input[type=number],input[type=search],input[type=url],input[type=password],input[type=datetime-local],input[type=date],input[type=time],input[type=tel],textarea,select { width:100%; min-height:48px; padding:12px 14px; border-radius:12px; border:1px solid var(--line); background:#fff; color:var(--ink); font:inherit; margin:5px 0; }
+  input:focus,textarea:focus,select:focus { outline:2px solid var(--bronze2); outline-offset:1px; border-color:var(--bronze2); }
+  textarea { margin:9px 0; line-height:1.5; }
+  form.inline { display:flex; gap:8px; } form.inline input { flex:1; min-width:0; }
+  label.flabel { display:block; margin:14px 0 3px; font-weight:700; font-size:.92rem; }
+  .linkrow { display:flex; gap:8px; align-items:stretch; } .linkrow input { flex:1; min-width:0; }
+  form.ifl { display:inline; }
+  .acts { display:flex; gap:9px; flex-wrap:wrap; align-items:center; margin-top:12px; }
+  .acts select { width:auto; }
+  .row { display:flex; justify-content:space-between; gap:12px; align-items:baseline; }
+  .done { text-decoration:line-through; color:var(--muted); }
+  .tabbar { position:fixed; left:50%; transform:translateX(-50%); bottom:12px; width:min(640px,calc(100% - 24px)); background:rgba(255,253,248,.96); border:1px solid var(--line); border-radius:22px; display:flex; justify-content:space-around; padding:9px 6px calc(9px + env(safe-area-inset-bottom)); box-shadow:0 16px 38px rgba(80,65,35,.16); z-index:50; }
+  .tabbar a { color:var(--muted); text-decoration:none; font-size:.68rem; font-weight:650; text-align:center; padding:5px 9px; line-height:1.25; border-radius:14px; min-width:56px; }
+  .tabbar a .tic2 { font-size:1.12rem; display:block; margin-bottom:2px; }
+  .tabbar a.on { color:var(--bronze); font-weight:800; background:#f3ead9; }
+  .bellwrap { position:relative; display:inline-block; }
+  .bellbtn { position:relative; width:46px; height:46px; border-radius:999px; border:1px solid var(--line); background:var(--paper); color:var(--ink); font-size:1.2rem; line-height:1; box-shadow:var(--shadow); }
+  .bellbadge { position:absolute; top:-5px; right:-5px; background:#8f2d24; color:#fff; border:2px solid var(--ivory); border-radius:999px; min-width:22px; height:22px; display:flex; align-items:center; justify-content:center; font-size:.72rem; font-weight:800; padding:0 5px; }
+  .bellpanel { position:absolute; right:0; top:54px; width:min(390px,calc(100vw - 40px)); max-height:min(70vh,560px); overflow-y:auto; background:var(--paper); border:1px solid var(--line); border-radius:18px; box-shadow:0 22px 50px rgba(80,65,35,.20); z-index:60; padding:12px; text-align:left; }
+  .bellpanel[hidden] { display:none; }
+  .bellhead { display:flex; justify-content:space-between; align-items:center; gap:10px; padding:5px 7px 10px; font-family:Georgia,serif; font-size:1.1rem; }
+  .bellitem { display:block; padding:12px; border-top:1px solid var(--line2); text-decoration:none; color:inherit; border-radius:12px; }
+  .bellitem:hover,.bellitem:focus { background:#fbf6ea; }
+  .bellsrc { display:inline-block; font-size:.64rem; font-weight:800; letter-spacing:.12em; text-transform:uppercase; color:var(--bronze); background:#f3ead9; border-radius:999px; padding:3px 8px; margin-bottom:5px; }
+  .belltitle { font-weight:700; display:block; }
+  .bellsub { color:var(--muted); font-size:.88rem; display:block; overflow-wrap:anywhere; }
+  .belltime { color:var(--muted); font-size:.78rem; display:block; margin-top:3px; }
+  .bellclear { padding:12px 7px 5px; border-top:1px solid var(--line2); }
+  .toprow { display:flex; justify-content:space-between; align-items:flex-start; gap:14px; margin-top:8px; }
+  @media (max-width:480px) { body{padding:22px 16px 112px} h1{font-size:1.95rem} .card{padding:18px} .tiles{gap:11px} .tile{padding:17px 15px;min-height:124px} .auth{padding:28px 20px} .brand{font-size:2.35rem} .ghostwave{width:64px;height:64px} }
 </style></head><body>${body}${FLASH_JS}${MIC_JS}</body></html>`;
 }
 function sendHtml(res, status, html, extraHeaders = {}) {
@@ -2075,11 +2083,26 @@ function addContact(user, fields) {
     is_new: true,
     contacted_at: null,
     purchased_at: null,
+    auto_emails: true,
+    timeline: [{ at: new Date().toISOString(), kind: "lead", text: "Lead added" + ((fields.source||"").trim() ? " from " + sourceInfo(fields.source).label : "") }],
     created_at: new Date().toISOString(),
   };
   contactsOf(user).push(c);
   return { contact: c, created: true };
 }
+
+function leadTimeline(c, kind, text) {
+  if (!c) return;
+  if (!Array.isArray(c.timeline)) c.timeline = [];
+  c.timeline.unshift({ at: new Date().toISOString(), kind: kind || "note", text: String(text || "").slice(0, 500) });
+  c.timeline = c.timeline.slice(0, 100);
+}
+function leadLastContactMs(c) {
+  const times = [c.contacted_at, c.created_at].map((x) => x ? new Date(x).getTime() : 0).filter(Boolean);
+  for (const t of c.timeline || []) if (["call","email","checkin","intro","welcome","review","reply"].includes(t.kind)) times.push(new Date(t.at).getTime());
+  return times.length ? Math.max(...times) : Date.now();
+}
+function autoCheckinGap(user) { const v = parseInt(user.prefs && user.prefs.auto_checkin_days, 10); return isFinite(v) && v >= 3 && v <= 90 ? v : 14; }
 
 // ---------- daily client info cross-check ----------
 // Once a day the app checks for real mix-ups only, using evidence
@@ -2478,7 +2501,7 @@ const MIC_JS = `<script>
   });
 })();
 </script>`;
-const FLASH_JS = `<script>(function () { function toast(msg) { var el = document.getElementById("aa-toast"); if (!el) { el = document.createElement("div"); el.id = "aa-toast"; el.setAttribute("style", "position:fixed;left:50%;bottom:84px;transform:translate(-50%,20px);background:#1c2430;color:#fff;padding:10px 18px;border-radius:999px;font-weight:600;opacity:0;pointer-events:none;transition:all .25s;z-index:60"); document.body.appendChild(el); } el.textContent = msg; el.style.opacity = "1"; el.style.transform = "translate(-50%,0)"; setTimeout(function () { el.style.opacity = "0"; el.style.transform = "translate(-50%,20px)"; }, msg.length > 40 ? 6000 : 2200); } function setFlash(m) { try { sessionStorage.setItem("aa_flash", m); } catch (e) {} } document.addEventListener("submit", function (ev) { var f = ev.target; if (!f || !f.getAttribute) return; var m = f.getAttribute("data-done"); if (!m) return; setFlash(m); var btn = f.querySelector("button[type=submit]"); if (btn) btn.classList.add("working"); }); document.addEventListener("change", function (ev) { var t = ev.target; var f = t && t.form; if (f && f.getAttribute && f.getAttribute("data-done")) setFlash(f.getAttribute("data-done")); }); var m = null; try { var q = new URLSearchParams(location.search); m = q.get("aa_error") || q.get("aa_flash"); if (m) { q.delete("aa_error"); q.delete("aa_flash"); history.replaceState(null, "", location.pathname + (q.toString() ? "?" + q.toString() : "") + location.hash); } } catch (e) {} if (!m) { try { m = sessionStorage.getItem("aa_flash"); if (m) sessionStorage.removeItem("aa_flash"); } catch (e) {} } if (m) { if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", function () { toast(m); }); else toast(m); } })();</script>`;
+const FLASH_JS = `<script>(function () { function toast(msg) { var el = document.getElementById("aa-toast"); if (!el) { el = document.createElement("div"); el.id = "aa-toast"; el.setAttribute("style", "position:fixed;left:50%;bottom:84px;transform:translate(-50%,20px);background:#17202b;color:#fff;padding:10px 18px;border-radius:999px;font-weight:600;opacity:0;pointer-events:none;transition:all .25s;z-index:60"); document.body.appendChild(el); } el.textContent = msg; el.style.opacity = "1"; el.style.transform = "translate(-50%,0)"; setTimeout(function () { el.style.opacity = "0"; el.style.transform = "translate(-50%,20px)"; }, msg.length > 40 ? 6000 : 2200); } function setFlash(m) { try { sessionStorage.setItem("aa_flash", m); } catch (e) {} } document.addEventListener("submit", function (ev) { var f = ev.target; if (!f || !f.getAttribute) return; var m = f.getAttribute("data-done"); if (!m) return; setFlash(m); var btn = f.querySelector("button[type=submit]"); if (btn) btn.classList.add("working"); }); document.addEventListener("change", function (ev) { var t = ev.target; var f = t && t.form; if (f && f.getAttribute && f.getAttribute("data-done")) setFlash(f.getAttribute("data-done")); }); var m = null; try { var q = new URLSearchParams(location.search); m = q.get("aa_error") || q.get("aa_flash"); if (m) { q.delete("aa_error"); q.delete("aa_flash"); history.replaceState(null, "", location.pathname + (q.toString() ? "?" + q.toString() : "") + location.hash); } } catch (e) {} if (!m) { try { m = sessionStorage.getItem("aa_flash"); if (m) sessionStorage.removeItem("aa_flash"); } catch (e) {} } if (m) { if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", function () { toast(m); }); else toast(m); } })();</script>`;
 function parseContactsImport(text) {
   const out = [];
   const t = String(text || "");
@@ -2895,7 +2918,7 @@ const server = http.createServer(async (req, res) => {
     }
     if (url.pathname === "/manifest.webmanifest") {
       res.writeHead(200, { "Content-Type": "application/manifest+json", "Cache-Control": "no-cache" });
-      return res.end(JSON.stringify({ name: "Agent Assistant", short_name: "Agent Assistant", start_url: "/app", scope: "/", display: "standalone", background_color: "#0a1f3c", theme_color: "#0a1f3c", icons: [{ src: "/icon-192.png", sizes: "192x192", type: "image/png", purpose: "any" }, { src: "/icon-512.png", sizes: "512x512", type: "image/png", purpose: "any" }] }));
+      return res.end(JSON.stringify({ name: "Agent Assistant", short_name: "Agent Assistant", start_url: "/app", scope: "/", display: "standalone", background_color: "#f4efe6", theme_color: "#f4efe6", icons: [{ src: "/icon-192.png", sizes: "192x192", type: "image/png", purpose: "any" }, { src: "/icon-512.png", sizes: "512x512", type: "image/png", purpose: "any" }] }));
     }
     if (url.pathname === "/api/push/vapid") {
       res.writeHead(200, { "Content-Type": "application/json" });
@@ -3263,7 +3286,7 @@ const server = http.createServer(async (req, res) => {
     if (url.pathname === "/api/contacts/contacted" && req.method === "POST") {
       const body = await readBody(req);
       const c = contactsOf(user).find((x) => x.id === body.get("id"));
-      if (c) { c.is_new = false; c.contacted_at = new Date().toISOString(); saveStore(store); }
+      if (c) { c.is_new = false; c.contacted_at = new Date().toISOString(); leadTimeline(c, "call", "Marked contacted"); saveStore(store); }
       return redirect(res, body.get("back") === "home" ? "/app" : "/app/leads");
     }
     if (url.pathname === "/api/contacts/dismiss" && req.method === "POST") {
@@ -3285,6 +3308,7 @@ const server = http.createServer(async (req, res) => {
         if (stage === "purchased") c.purchased_at = new Date().toISOString();
         if (stage === "represented") queuePendingEmail(user, c, "welcome", "You marked them Represented, which means a signed representation contract.");
         if (stage === "purchased") queuePendingEmail(user, c, "review", "You marked them Past client, which means they closed.");
+        leadTimeline(c, "stage", "Stage set to " + STAGE_LABELS[stage]);
         saveStore(store);
       }
       return redirect(res, stage === "purchased" && c ? `/app/deals?add=1&contact=${encodeURIComponent(c.id)}` : "/app/leads");
@@ -3302,6 +3326,7 @@ const server = http.createServer(async (req, res) => {
           try {
             await mailSendNew(store, user, to, draft.subject, draft.body);
             c[p.kind === "welcome" ? "welcome_state" : "review_state"] = "sent";
+            c.contacted_at = new Date().toISOString(); leadTimeline(c, p.kind, (p.kind === "welcome" ? "Welcome" : "Review ask") + " email sent");
             user.pending_emails = user.pending_emails.filter((x) => x.id !== id);
             sent = true;
           } catch (e) { /* send failed; keep it pending so it keeps asking */ }
@@ -3347,6 +3372,7 @@ const server = http.createServer(async (req, res) => {
         await mailSendNew(store, user, c.email, c.note ? `About ${c.note}` : "Great to connect", text);
         c.is_new = false;
         c.contacted_at = new Date().toISOString();
+        leadTimeline(c, "intro", "Intro email sent");
         clearSendDraft(user, key);
         saveStore(store);
         return flashRedirect(res, "/app/leads", "Intro email sent");
@@ -3370,6 +3396,8 @@ const server = http.createServer(async (req, res) => {
       }
       try {
         await mailSendNew(store, user, c.email, subject, text);
+        c.contacted_at = new Date().toISOString();
+        leadTimeline(c, kind, label + " email sent: " + subject);
         clearSendDraft(user, key);
         saveStore(store);
         return flashRedirect(res, "/app/leads", `${label} sent`);
@@ -3378,6 +3406,62 @@ const server = http.createServer(async (req, res) => {
         saveStore(store);
         return flashRedirect(res, "/app/leads", SEND_FAIL, true);
       }
+    }
+    if (url.pathname === "/api/contacts/note" && req.method === "POST") {
+      const body = await readBody(req);
+      const c = contactsOf(user).find((x) => x.id === body.get("id"));
+      const text = (body.get("text") || "").trim();
+      if (c && text) { leadTimeline(c, "note", text); saveStore(store); }
+      return flashRedirect(res, "/app/leads" + (c ? "#lead-" + c.id : ""), text ? "Note saved" : "Write a note first.", !text);
+    }
+    if (url.pathname === "/api/contacts/remind" && req.method === "POST") {
+      const body = await readBody(req);
+      const c = contactsOf(user).find((x) => x.id === body.get("id"));
+      if (c) {
+        let due = null;
+        const date = (body.get("date") || "").trim();
+        const days = parseInt(body.get("days"), 10);
+        if (/^\d{4}-\d{2}-\d{2}$/.test(date)) due = wallToInstant(DEFAULT_TZ, date, "09:00");
+        else if (isFinite(days) && days >= 1 && days <= 365) due = new Date(Date.now() + days * 86400000).toISOString();
+        if (due) {
+          const f = { id: crypto.randomUUID(), text: "Reach out to " + c.name, note: c.note || "", contact_id: c.id, due, done: false, created_at: new Date().toISOString() };
+          user.followups.push(f);
+          leadTimeline(c, "reminder", "Reminder set for " + new Date(due).toLocaleDateString("en-US", { timeZone: DEFAULT_TZ, month: "short", day: "numeric" }));
+          if (user.prefs && user.prefs.followups_to_calendar) {
+            try {
+              const d = new Date(due);
+              const day = d.toLocaleDateString("en-CA", { timeZone: DEFAULT_TZ });
+              const time = d.toLocaleTimeString("en-GB", { timeZone: DEFAULT_TZ, hour: "2-digit", minute: "2-digit", hour12: false });
+              const ev = await calAdd(store, user, { title: f.text, date: day, time, description: f.note || "" });
+              if (ev && ev.id) f.calendar_event_id = ev.id;
+            } catch {}
+          }
+          saveStore(store);
+        }
+      }
+      return flashRedirect(res, "/app/leads" + (c ? "#lead-" + c.id : ""), "Reminder set");
+    }
+    if (url.pathname === "/api/contacts/auto" && req.method === "POST") {
+      const body = await readBody(req);
+      const c = contactsOf(user).find((x) => x.id === body.get("id"));
+      if (c) { c.auto_emails = c.auto_emails === false ? true : false; leadTimeline(c, "auto", "Auto emails turned " + (c.auto_emails ? "on" : "off")); saveStore(store); }
+      return flashRedirect(res, "/app/leads" + (c ? "#lead-" + c.id : ""), c && c.auto_emails ? "Auto emails on for this lead" : "Auto emails off for this lead");
+    }
+    if (url.pathname === "/api/contacts/cold" && req.method === "POST") {
+      const body = await readBody(req);
+      const c = contactsOf(user).find((x) => x.id === body.get("id"));
+      if (c) { c.stage = "nurture"; c.stage_locked = true; c.is_new = false; leadTimeline(c, "stage", "Marked cold, moved to Nurture"); saveStore(store); }
+      return flashRedirect(res, "/app/leads", "Marked cold. They are in Nurture now.");
+    }
+    if (url.pathname === "/api/leads/prefs" && req.method === "POST") {
+      const body = await readBody(req);
+      user.prefs = user.prefs || {};
+      user.prefs.auto_checkin_suggest = !!body.get("auto_checkin_suggest");
+      user.prefs.followups_to_calendar = !!body.get("followups_to_calendar");
+      const gap = parseInt(body.get("auto_checkin_days"), 10);
+      if (isFinite(gap) && gap >= 3 && gap <= 90) user.prefs.auto_checkin_days = gap;
+      saveStore(store);
+      return flashRedirect(res, "/app/leads", "Lead settings saved");
     }
     if (url.pathname === "/api/followups" && req.method === "POST") {
       const body = await readBody(req);
@@ -3390,7 +3474,17 @@ const server = http.createServer(async (req, res) => {
       const contactId = (body.get("contact_id") || "").trim();
       const contactOk = contactId && contactsOf(user).some((c) => c.id === contactId);
       if (text && contactOk) {
-        user.followups.push({ id: crypto.randomUUID(), text, note, contact_id: contactId, due, done: false, created_at: new Date().toISOString() });
+        const f = { id: crypto.randomUUID(), text, note, contact_id: contactId, due, done: false, created_at: new Date().toISOString() };
+        user.followups.push(f);
+        const fc = contactsOf(user).find((x) => x.id === contactId);
+        if (fc) leadTimeline(fc, "reminder", "Follow-up set: " + text + (due ? " (" + new Date(due).toLocaleDateString("en-US", { timeZone: DEFAULT_TZ, month: "short", day: "numeric" }) + ")" : ""));
+        if (due && user.prefs && user.prefs.followups_to_calendar) {
+          try {
+            const d = new Date(due);
+            const ev = await calAdd(store, user, { title: text + (fc ? " (" + fc.name + ")" : ""), date: d.toLocaleDateString("en-CA", { timeZone: DEFAULT_TZ }), time: d.toLocaleTimeString("en-GB", { timeZone: DEFAULT_TZ, hour: "2-digit", minute: "2-digit", hour12: false }), description: note || "" });
+            if (ev && ev.id) f.calendar_event_id = ev.id;
+          } catch {}
+        }
         saveStore(store);
       }
       return redirect(res, "/app/leads");
@@ -3441,7 +3535,11 @@ const server = http.createServer(async (req, res) => {
     if (url.pathname === "/api/followups/toggle" && req.method === "POST") {
       const body = await readBody(req);
       const item = user.followups.find((f) => f.id === body.get("id"));
-      if (item) { item.done = !item.done; saveStore(store); }
+      if (item) {
+        item.done = !item.done;
+        if (item.done && item.calendar_event_id) { await calDelete(store, user, item.calendar_event_id).catch(() => {}); item.calendar_event_id = ""; }
+        saveStore(store);
+      }
       return redirect(res, "/app/leads");
     }
     if (url.pathname === "/api/ai/key" && req.method === "POST") {
@@ -3968,7 +4066,7 @@ const server = http.createServer(async (req, res) => {
         ${skippedMail.length ? `<h3>Skipped for now (${skippedMail.length})</h3><p class="muted">These come back on their own after 12 hours, or bring one back now.</p>${skippedMail.map((m) => `<div class="card" id="mail-${esc(m.id)}"><strong>${esc(m.subject)}</strong><br><span class="muted">${esc(senderName(m.from))}</span><br><form class="inline" method="post" action="/api/emails/unskip" data-done="Brought back"><input type="hidden" name="mid" value="${esc(m.id)}"><button class="btn" type="submit">Unskip</button></form></div>`).join("")}` : ""}
         <script>
         document.querySelectorAll("[data-readform]").forEach(function (f) { f.addEventListener("submit", function () { var card = document.getElementById(f.getAttribute("data-readform")); if (card) card.style.display = "none"; }); });
-        (function () { if (location.hash.length > 1) { var el = document.getElementById(location.hash.slice(1)); if (el) setTimeout(function () { el.scrollIntoView({ block: "start" }); el.style.outline = "3px solid #c9a227"; el.style.outlineOffset = "2px"; }, 60); } })();
+        (function () { if (location.hash.length > 1) { var el = document.getElementById(location.hash.slice(1)); if (el) setTimeout(function () { el.scrollIntoView({ block: "start" }); el.style.outline = "3px solid #b08d4f"; el.style.outlineOffset = "2px"; }, 60); } })();
         document.querySelectorAll("[data-replybtn]").forEach(function (b) { b.addEventListener("click", function () { var box = document.getElementById(b.getAttribute("data-replybtn")); if (!box) return; box.style.display = box.style.display === "none" ? "block" : "none"; if (box.style.display === "block") { var ta = box.querySelector("textarea"); if (ta) ta.focus(); } }); });
 
         </script>
@@ -4033,19 +4131,42 @@ const server = http.createServer(async (req, res) => {
 
       if (url.pathname === "/app/leads") {
         const view = url.searchParams.get("view") === "past" ? "past" : "leads";
+        const tab = ["today","all","quiet","add"].includes(url.searchParams.get("tab")) ? url.searchParams.get("tab") : "today";
         const allContacts = contactsOf(user);
         const newContacts = allContacts.filter((c) => c.is_new && c.stage !== "purchased");
         const activeContacts = allContacts.filter((c) => c.stage !== "purchased" && !c.is_new).sort((a, b) => new Date(b.created_at) - new Date(a.created_at));
         const pastContacts = allContacts.filter((c) => c.stage === "purchased").sort((a, b) => new Date(b.purchased_at || b.created_at) - new Date(a.purchased_at || a.created_at));
         const contactName = (id) => { const c = allContacts.find((x) => x.id === id); return c ? c.name : ""; };
+        const gapDays = autoCheckinGap(user);
+        const dueFus = openSorted.filter((f) => f.due && new Date(f.due).getTime() <= nowMs + 86400000);
+        const dueIds = new Set(dueFus.map((f) => f.contact_id).filter(Boolean));
+        const todayContacts = allContacts.filter((c) => c.stage !== "purchased" && (dueIds.has(c.id) || c.is_new || c.replied_at));
+        const quietContacts = allContacts.filter((c) => c.stage !== "purchased" && !c.is_new && !dueIds.has(c.id) && (nowMs - leadLastContactMs(c)) >= gapDays * 86400000).sort((a,b) => leadLastContactMs(a) - leadLastContactMs(b));
+        const daysQuiet = (c) => Math.max(0, Math.floor((nowMs - leadLastContactMs(c)) / 86400000));
+        const lastContactLabel = (c) => { const d = daysQuiet(c); return d === 0 ? "Last contact today" : d === 1 ? "Last contact yesterday" : "Last contact " + d + " days ago"; };
+        const remindForm = (c) => `<details><summary>Remind me</summary><div class="acts">${[[1,"Tomorrow"],[3,"3 days"],[7,"1 week"],[30,"1 month"]].map(([d,l]) => `<form class="ifl" method="post" action="/api/contacts/remind" data-done="Reminder set"><input type="hidden" name="id" value="${c.id}"><input type="hidden" name="days" value="${d}"><button class="btn" type="submit">${l}</button></form>`).join("")}</div><form method="post" action="/api/contacts/remind" data-done="Reminder set"><input type="hidden" name="id" value="${c.id}"><span class="muted">Pick date</span><input type="date" name="date" required><button class="btn primary" type="submit">Set reminder</button></form></details>`;
+        const timelineHtml = (c) => {
+          const items = [...(c.timeline || [])];
+          if (!items.length && c.created_at) items.push({ at: c.created_at, kind: "lead", text: "Lead added" });
+          if (c.contacted_at && !items.some((t) => ["call","email","checkin","intro"].includes(t.kind))) items.push({ at: c.contacted_at, kind: "call", text: "Contacted" });
+          items.sort((a,b) => new Date(b.at) - new Date(a.at));
+          return `<details><summary>Notes and history (${items.length})</summary><div style="border-left:3px solid #ddd2bd;margin:10px 0 10px 4px;padding-left:12px">${items.map((t) => `<div style="margin-bottom:8px"><span class="muted">${esc(new Date(t.at).toLocaleDateString("en-US", { timeZone: DEFAULT_TZ, month: "short", day: "numeric" }))}</span> ${esc(t.text)}</div>`).join("") || `<span class="muted">Nothing yet. Add a note below.</span>`}</div><form method="post" action="/api/contacts/note" data-done="Note saved"><input type="hidden" name="id" value="${c.id}"><textarea name="text" rows="3" placeholder="Add a note, where things stand"></textarea><button class="btn primary" type="submit">Add note</button></form></details>`;
+        };
         const stageOptions = (c) => Object.keys(STAGE_LABELS).map((s) => `<option value="${s}"${c.stage === s ? " selected" : ""}>${STAGE_LABELS[s]}</option>`).join("");
         const contactCard = (c) => `<div class="card ccard" id="lead-${esc(c.id)}" data-q="${esc((c.name + " " + c.phone + " " + c.email + " " + c.source + " " + c.note).toLowerCase())}">
-          <strong>${esc(c.name)}</strong> <span class="muted">${stageLabel(c.stage)}</span>${c.is_new ? ` <span class="badge">New</span>` : ""}
+          <strong>${esc(c.name)}</strong> <span class="muted">${stageLabel(c.stage)}</span>${c.replied_at ? ` <span class="badge" style="position:static;display:inline-flex">Replied</span>` : dueIds.has(c.id) ? ` <span class="badge" style="position:static;display:inline-flex;background:#17202b">Due today</span>` : c.is_new ? ` <span class="badge" style="position:static;display:inline-flex">New</span>` : daysQuiet(c) >= gapDays && c.stage !== "purchased" ? ` <span class="muted">${daysQuiet(c)} days quiet</span>` : ""}
+          <br><span class="muted">${esc(lastContactLabel(c))}${c.source ? " · From " + esc(sourceInfo(c.source).label) : ""}</span>
           ${c.stage_why ? `<br><span class="muted">${esc(c.stage_why)}</span>` : ""}
           ${c.source ? `<br><span class="muted">From ${esc(sourceInfo(c.source).label)}</span>` : ""}
           ${c.note ? `<br>${esc(c.note)}` : ""}
           ${c.phone || c.email ? `<br>${c.phone ? `<a href="tel:${esc(c.phone)}">${esc(c.phone)}</a>` : ""}${c.phone && c.email ? " · " : ""}${c.email ? `<a href="mailto:${esc(c.email)}">${esc(c.email)}</a>` : ""}` : ""}
           ${c.stage === "purchased" && c.purchased_at ? `<br><span class="muted">Purchased ${esc(new Date(c.purchased_at).toLocaleDateString("en-US", { timeZone: DEFAULT_TZ }))}</span>` : ""}
+          <div class="acts">
+            ${c.phone ? `<a class="btn primary" href="tel:${esc(c.phone)}">Call</a><a class="btn" href="${esc(whatsappLink(c.phone))}" target="_blank" rel="noopener">Text</a>` : ""}
+            ${c.email ? `<a class="btn" href="mailto:${esc(c.email)}">Email</a>` : ""}
+          </div>
+          ${remindForm(c)}
+          ${timelineHtml(c)}
           <div class="acts">
             ${c.phone ? `<a class="btn" href="${esc(whatsappLink(c.phone))}" target="_blank" rel="noopener">WhatsApp</a>${smsLink(c.phone) ? ` <a class="btn" href="${esc(smsLink(c.phone))}">Text app</a>` : ""}` : ""}
             <span data-folderwrap="${c.id}">${c.folder_url ? `<a class="btn" href="${esc(acctLink(c.folder_url, user))}" target="_blank" rel="noopener">📁 Folder</a> <label class="btn">Add file<input type="file" data-fileinput="${c.id}" style="display:none"></label>` : `<form class="ifl" method="post" action="/api/contacts/folder" data-folderform="1"><input type="hidden" name="id" value="${c.id}"><button class="btn" type="submit">Create folder</button></form>`}</span>
@@ -4062,22 +4183,12 @@ const server = http.createServer(async (req, res) => {
           <details><summary>Edit</summary><form method="post" action="/api/contacts/edit" data-done="Lead saved"><input type="hidden" name="id" value="${c.id}"><input type="text" name="name" value="${esc(c.name)}"><input type="tel" name="phone" value="${esc(c.phone)}" placeholder="Phone"><input type="email" name="email" value="${esc(c.email)}" placeholder="Email"><select name="source">${sourceOptions(c.source)}</select><input type="text" name="note" value="${esc(c.note)}" placeholder="What they asked about"><button class="btn primary" type="submit">Save changes</button></form></details>
           <div class="acts">
             <form class="ifl" method="post" action="/api/contacts/stage" data-done="Stage saved"><input type="hidden" name="id" value="${c.id}"><select name="stage">${stageOptions(c)}</select> <button class="btn" type="submit">Set stage</button></form>
+            <form class="ifl" method="post" action="/api/contacts/auto" data-done="Auto emails updated"><input type="hidden" name="id" value="${c.id}"><button class="btn" type="submit">Auto emails: ${c.auto_emails === false ? "Off" : "On"}</button></form>
+            ${c.stage !== "purchased" ? `<form class="ifl" method="post" action="/api/contacts/cold" data-done="Marked cold"><input type="hidden" name="id" value="${c.id}"><button class="btn" type="submit">Mark cold</button></form>` : ""}
             <form class="ifl" method="post" action="/api/contacts/delete" data-confirm2="1" data-done="Lead deleted"><input type="hidden" name="id" value="${c.id}"><button class="btn" type="submit">Delete</button></form>
           </div>
         </div>`;
-        return sendApp(page("Leads", `
-        ${head("Leads")}
-        ${serviceConnected(user, "mail") ? "" : connectCard("Connect Gmail or Outlook to catch new leads automatically.", "Connect Gmail or Outlook on Connections and Zillow, Realtor.com, and FollowUpBoss lead alerts land here on their own, and intro and check-in emails send from the app. You can still add leads by hand below, and texting works either way.", "mail")}
-        ${serviceConnected(user, "files") ? "" : connectCard("Connect Google Drive to organize all of your clients' files.", "Connect Google Drive or OneDrive on Connections and each lead gets their own folder there. Everything else on this page works without it.", "files")}
-        <div class="card"><strong>Sign into WhatsApp to text your clients.</strong><br><span class="muted">Texting opens WhatsApp in a new tab. Sign in the first time, then your check-ins and intros open ready to send.</span><br>${connectButtons("whatsapp")}</div>
-        <p>${view === "past" ? `<a href="/app/leads">Leads</a> · <strong>Past clients</strong>` : `<strong>Leads</strong> · <a href="/app/leads?view=past">Past clients</a>`}</p>
-        <input type="search" id="lead-search" placeholder="Search by name, phone, email, source, or note">
-        ${view === "past" ? `
-        <h2>Past clients (${pastContacts.length})</h2>
-        ${pastContacts.length ? pastContacts.map(contactCard).join("") : `<p class="muted">Nobody here yet. When a lead buys, set their stage to Past client and they move here.</p>`}
-        ` : `
-        ${newContacts.length ? `<h2>New leads (${newContacts.length})</h2>${newContacts.map(contactCard).join("")}` : ""}
-        <details class="card"><summary class="btn primary" style="cursor:pointer; display:block; text-align:center">＋ Add a lead</summary>
+        const addLeadHtml = `        <details class="card"><summary class="btn primary" style="cursor:pointer; display:block; text-align:center">＋ Add a lead</summary>
         <form method="post" action="/api/contacts/add" data-done="Lead added" style="margin-top:12px">
           <input type="text" name="name" placeholder="Name" required>
           <input type="tel" name="phone" placeholder="Phone (optional)">
@@ -4094,8 +4205,50 @@ const server = http.createServer(async (req, res) => {
             <button class="btn primary" type="submit">Import</button>
           </form>
         </details>
+`;
+        return sendApp(page("Leads", `
+        ${head("Leads")}
+        <h2 style="margin-top:4px">Who needs you today</h2><p class="muted">Reminders first, then tracking and notes on where things stand.</p>
+        ${serviceConnected(user, "mail") ? "" : connectCard("Connect Gmail or Outlook to catch new leads automatically.", "Connect Gmail or Outlook on Connections and Zillow, Realtor.com, and FollowUpBoss lead alerts land here on their own, and intro and check-in emails send from the app. You can still add leads by hand below, and texting works either way.", "mail")}
+        ${serviceConnected(user, "files") ? "" : connectCard("Connect Google Drive to organize all of your clients' files.", "Connect Google Drive or OneDrive on Connections and each lead gets their own folder there. Everything else on this page works without it.", "files")}
+        <div class="card"><strong>Sign into WhatsApp to text your clients.</strong><br><span class="muted">Texting opens WhatsApp in a new tab. Sign in the first time, then your check-ins and intros open ready to send.</span><br>${connectButtons("whatsapp")}</div>
+        <input type="search" id="lead-search" placeholder="Search leads">
+        <div class="acts" style="margin:12px 0">
+          <a class="btn${tab === "today" && view !== "past" ? " primary" : ""}" href="/app/leads?tab=today">Today (${todayContacts.length})</a>
+          <a class="btn${tab === "all" && view !== "past" ? " primary" : ""}" href="/app/leads?tab=all">All leads</a>
+          <a class="btn${tab === "quiet" && view !== "past" ? " primary" : ""}" href="/app/leads?tab=quiet">Quiet (${quietContacts.length})</a>
+          <a class="btn${tab === "add" && view !== "past" ? " primary" : ""}" href="/app/leads?tab=add">+ Add</a>
+          <a class="btn${view === "past" ? " primary" : ""}" href="/app/leads?view=past">Past clients</a>
+        </div>
+        ${view === "past" ? `
+        <h2>Past clients (${pastContacts.length})</h2>
+        ${pastContacts.length ? pastContacts.map(contactCard).join("") : `<p class="muted">Nobody here yet. When a lead buys, set their stage to Past client and they move here.</p>`}
+        ` : tab === "add" ? `
+        <h2>Add a lead</h2>
+        ${addLeadHtml}
+        ` : tab === "quiet" ? `
+        <h2>Going quiet (${quietContacts.length})</h2>
+        <p class="muted">No contact in ${gapDays} days or more. Send a check-in, set a reminder, or mark them cold.</p>
+        ${quietContacts.length ? quietContacts.map(contactCard).join("") : `<p class="muted">Nobody is going quiet. Nice work staying in touch.</p>`}
+        ` : tab === "all" ? `
+        ${newContacts.length ? `<h2>New leads (${newContacts.length})</h2>${newContacts.map(contactCard).join("")}` : ""}
+        ${addLeadHtml}
         <h2>All leads (${newContacts.length + activeContacts.length})</h2>
-        ${activeContacts.length ? activeContacts.map(contactCard).join("") : (newContacts.length ? "" : `<p class="muted">No leads yet. Add one above, import a list, or wait for a lead alert email to land.</p>`)}
+        ${activeContacts.length ? activeContacts.map(contactCard).join("") : (newContacts.length ? "" : `<p class="muted">No leads yet. Tap + Add, import a list, or connect your email so lead alerts land here on their own.</p>`)}
+        ` : `
+        <h2>Reminders due today (${todayContacts.length})</h2>
+        ${todayContacts.length ? todayContacts.map(contactCard).join("") : `<div class="card"><strong>Nobody needs you right now.</strong><br><span class="muted">${allContacts.some((c) => c.stage !== "purchased") ? "Set a reminder on any lead and they will show up here when it is time. Quiet leads are below." : "Add your first lead with + Add, or connect Gmail or Outlook so lead alerts land here automatically."}</span></div>`}
+        <h2>Going quiet (${quietContacts.length})</h2>
+        ${quietContacts.length ? quietContacts.slice(0, 5).map(contactCard).join("") + (quietContacts.length > 5 ? `<p><a class="btn" href="/app/leads?tab=quiet">See all ${quietContacts.length} quiet leads</a></p>` : "") : `<p class="muted">Nobody is going quiet.</p>`}
+        <details class="card"><summary><strong>Automated emails and reminders</strong></summary>
+          <p class="muted">New leads get an intro draft ready to send. Quiet leads surface here with a check-in draft. Nothing sends on its own unless you turn it on, and every email sent is logged on the lead's history. If a lead replies, they jump to Today.</p>
+          <form method="post" action="/api/leads/prefs" data-done="Lead settings saved">
+            <label><input type="checkbox" name="auto_checkin_suggest"${user.prefs && user.prefs.auto_checkin_suggest ? " checked" : ""}> Suggest a check-in when a lead goes quiet</label><br>
+            <span class="muted">Quiet after</span> <input type="number" name="auto_checkin_days" min="3" max="90" value="${gapDays}" style="width:80px"> <span class="muted">days with no contact</span><br>
+            <label><input type="checkbox" name="followups_to_calendar"${user.prefs && user.prefs.followups_to_calendar ? " checked" : ""}> Add follow-ups to my calendar</label><br>
+            <button class="btn primary" type="submit">Save lead settings</button>
+          </form>
+        </details>
         `}
         <details class="card"><summary class="btn" style="cursor:pointer; display:block; text-align:center">🔔 Follow-ups (${open.length} open)</summary>
         <div style="margin-top:10px">
@@ -4117,7 +4270,7 @@ const server = http.createServer(async (req, res) => {
           <button class="btn primary" type="submit">Add follow-up</button>
         </form>
         </details>
-        <div id="aa-toast" style="position:fixed;left:50%;bottom:84px;transform:translate(-50%,16px);opacity:0;transition:opacity .25s ease,transform .25s ease;background:#1f2a44;color:#fff;padding:10px 18px;border-radius:999px;font-size:15px;z-index:60;pointer-events:none;box-shadow:0 4px 14px rgba(0,0,0,.25)"></div>
+        <div id="aa-toast" style="position:fixed;left:50%;bottom:84px;transform:translate(-50%,16px);opacity:0;transition:opacity .25s ease,transform .25s ease;background:#17202b;color:#f4efe6;padding:10px 18px;border-radius:999px;font-size:15px;z-index:60;pointer-events:none;box-shadow:0 4px 14px rgba(0,0,0,.25)"></div>
         <script>
 
         document.querySelectorAll("[data-wa-for]").forEach(function (a) { var ta = document.getElementById(a.getAttribute("data-wa-for")); if (!ta) return; var base = a.getAttribute("data-wa-base") || ""; if (base.indexOf("wa.me") === -1) return; ta.addEventListener("input", function () { a.href = base + "?text=" + encodeURIComponent(ta.value); }); });
@@ -4168,7 +4321,7 @@ const server = http.createServer(async (req, res) => {
             return `<div class="row"><span class="${doneIt ? "done" : ""}">${doneIt ? "✅" : "⬜"} ${esc(label)} · ${esc(d[k])}</span><form class="ifl" method="post" action="/api/deals/checklist" data-done="${doneIt ? "Reopened" : "Marked done"}"><input type="hidden" name="id" value="${esc(d.id)}"><input type="hidden" name="key" value="${k}"><button class="btn" type="submit">${doneIt ? "Undo" : "Done"}</button></form></div>`;
           }).join("");
           return `<div class="card"><strong>${esc(d.property || d.client_name || "Deal")}</strong> <span class="muted">${d.status === "closed" ? "Closed" : "Open"}${d.client_name && d.property ? " · " + esc(d.client_name) : ""} · ${moneyFmt(m.price)}</span>
-          ${rows.map(([label, v], i) => `<div class="row" style="padding:3px 0;${label.startsWith("Your share") ? "font-weight:700;border-top:1px solid #eadfce;margin-top:4px;padding-top:8px" : ""}"><span>${esc(label)}</span><span>${v < 0 ? "-" : ""}${moneyFmt(Math.abs(v))}</span></div>`).join("")}
+          ${rows.map(([label, v], i) => `<div class="row" style="padding:3px 0;${label.startsWith("Your share") ? "font-weight:700;border-top:1px solid #ddd2bd;margin-top:4px;padding-top:8px" : ""}"><span>${esc(label)}</span><span>${v < 0 ? "-" : ""}${moneyFmt(Math.abs(v))}</span></div>`).join("")}
           ${checklist ? `<h3>Closing countdown</h3>${checklist}` : ""}
           ${inspectionCalLine(d) ? `<p class="muted">${esc(inspectionCalLine(d))}</p>` : ""}
           <details><summary>Edit this deal</summary>${dealForm(d, "/api/deals/update", "Save changes")}</details>
@@ -4233,7 +4386,7 @@ const server = http.createServer(async (req, res) => {
               ["Commission after referral", net],
               ["Your share (" + split + "%)", share]
             ];
-            $("cc-out").innerHTML = rows.map(function (r, i) { return "<div style='display:flex;justify-content:space-between;padding:6px 0;" + (i === rows.length - 1 ? "font-weight:700;font-size:1.1rem;border-top:1px solid #eadfce;margin-top:6px;padding-top:10px" : "") + "'><span>" + r[0] + "</span><span>" + money(r[1]) + "</span></div>"; }).join("") + "<p class='muted' style='margin-top:10px;font-size:0.9rem'>Recommended: put 30% of your share aside for taxes, about " + money(taxAmt) + " on this deal.</p>";
+            $("cc-out").innerHTML = rows.map(function (r, i) { return "<div style='display:flex;justify-content:space-between;padding:6px 0;" + (i === rows.length - 1 ? "font-weight:700;font-size:1.1rem;border-top:1px solid #ddd2bd;margin-top:6px;padding-top:10px" : "") + "'><span>" + r[0] + "</span><span>" + money(r[1]) + "</span></div>"; }).join("") + "<p class='muted' style='margin-top:10px;font-size:0.9rem'>Recommended: put 30% of your share aside for taxes, about " + money(taxAmt) + " on this deal.</p>";
           }
           ["cc-price", "cc-rate", "cc-refpct", "cc-split", "cc-refmode"].forEach(function (id) { var el = $(id); el.addEventListener("input", calc); el.addEventListener("change", calc); });
           calc();
