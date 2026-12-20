@@ -202,7 +202,9 @@ function page(title, body) {
 <style>
   :root { color-scheme: light; --ivory:#f4efe6; --paper:#fffdf8; --ink:#17202b; --ink2:#3d4754; --muted:#5f6a76; --line:#ddd2bd; --line2:#e7ddcb; --bronze:#8a6a35; --bronze2:#b08d4f; --dark:#17202b; --shadow:0 10px 28px rgba(80,65,35,.08); }
   * { box-sizing: border-box; }
-  body { font-family: system-ui, -apple-system, "Segoe UI", sans-serif; margin:0; padding:28px 20px 112px; max-width:680px; margin-inline:auto; line-height:1.55; background:var(--ivory); color:var(--ink); font-size:16px; -webkit-font-smoothing:antialiased; }
+  html { scroll-padding-bottom:170px; }
+  [hidden] { display:none !important; }
+  body { font-family: system-ui, -apple-system, "Segoe UI", sans-serif; margin:0; padding:28px 20px calc(156px + env(safe-area-inset-bottom)); max-width:680px; margin-inline:auto; line-height:1.55; background:var(--ivory); color:var(--ink); font-size:16px; -webkit-font-smoothing:antialiased; }
   a { color:var(--bronze); text-underline-offset:3px; }
   h1 { font-family:Georgia,"Times New Roman",serif; font-weight:500; font-size:2.15rem; line-height:1.08; letter-spacing:-.01em; margin:.18em 0 .35em; }
   h2 { font-family:Georgia,"Times New Roman",serif; font-weight:500; font-size:1.42rem; line-height:1.2; margin:1.7em 0 .55em; }
@@ -311,8 +313,13 @@ function page(title, body) {
   .bellsub { color:var(--muted); font-size:.88rem; display:block; overflow-wrap:anywhere; }
   .belltime { color:var(--muted); font-size:.78rem; display:block; margin-top:3px; }
   .bellclear { padding:12px 7px 5px; border-top:1px solid var(--line2); }
+  .receiptform { display:grid; gap:16px; }
+  .receiptform label { display:grid; gap:6px; font-weight:700; font-size:.92rem; }
+  .receiptform input[type=file] { width:100%; min-height:52px; padding:12px 14px; border:1px dashed var(--bronze2); border-radius:14px; background:#fbf6ea; color:var(--ink); font:inherit; font-weight:400; }
+  .receiptform input[type=file]::file-selector-button { min-height:38px; margin-right:12px; padding:8px 14px; border-radius:999px; border:1px solid var(--ink); background:var(--ink); color:var(--ivory); font:inherit; font-weight:700; cursor:pointer; }
+  .receiptform .btn { justify-self:start; margin-top:2px; }
   .toprow { display:flex; justify-content:space-between; align-items:flex-start; gap:14px; margin-top:8px; }
-  @media (max-width:480px) { body{padding:22px 16px 112px} h1{font-size:1.95rem} .card{padding:18px} .tiles{gap:11px} .tile{padding:17px 15px;min-height:124px} .auth{padding:28px 20px} .brand{font-size:2.35rem} .ghostwave{width:64px;height:64px} }
+  @media (max-width:480px) { body{padding:22px 16px calc(156px + env(safe-area-inset-bottom))} h1{font-size:1.95rem} .card{padding:18px} .tiles{gap:11px} .tile{padding:17px 15px;min-height:124px} .auth{padding:28px 20px} .brand{font-size:2.35rem} .ghostwave{width:64px;height:64px} }
 </style></head><body>${body}${FLASH_JS}${MIC_JS}</body></html>`;
 }
 function sendHtml(res, status, html, extraHeaders = {}) {
@@ -3720,8 +3727,12 @@ const server = http.createServer(async (req, res) => {
               saveStore(store);
             }
           } else {
-            [events, emails] = await Promise.all([calToday(store, user), mailHighlights(store, user)]);
-            candidates = await emailEventCandidates(store, user).catch(() => []);
+            // Only ask connected services. A brand-new or disconnected user
+            // gets connect guidance, not a misleading load error.
+            const calP = serviceConnected(user, "calendar") ? calToday(store, user) : Promise.resolve([]);
+            const mailP = serviceConnected(user, "mail") ? mailHighlights(store, user) : Promise.resolve([]);
+            [events, emails] = await Promise.all([calP, mailP]);
+            candidates = serviceConnected(user, "mail") ? await emailEventCandidates(store, user).catch(() => []) : [];
             user.scan_cache = { at: Date.now(), day: briefDayKey(), events, emails, candidates };
             saveStore(store);
           }
@@ -3810,16 +3821,19 @@ const server = http.createServer(async (req, res) => {
         return !clearedSet.has(n.fp);
       });
       notes.length = 0; notes.push(...visibleNotes);
-      const bellHtml = `<span class="bellwrap"><button class="bellbtn" type="button" id="bellbtn" aria-label="Notifications${notes.length ? `, ${notes.length} waiting` : ""}" aria-haspopup="true" aria-expanded="false">🔔${notes.length ? `<span class="bellbadge">${notes.length > 99 ? "99+" : notes.length}</span>` : ""}</button><span class="bellpanel" id="bellpanel" hidden role="menu" aria-label="Notifications">
-        <span class="bellhead"><strong>Notifications</strong><a href="/app/notifications">Open all</a></span>
+      const bellHtml = `<div class="bellwrap"><button class="bellbtn" type="button" id="bellbtn" aria-label="Notifications${notes.length ? `, ${notes.length} waiting` : ""}" aria-haspopup="true" aria-expanded="false">🔔${notes.length ? `<span class="bellbadge">${notes.length > 99 ? "99+" : notes.length}</span>` : ""}</button><div class="bellpanel" id="bellpanel" hidden role="menu" aria-label="Notifications">
+        <div class="bellhead"><strong>Notifications</strong><a href="/app/notifications">Open all</a></div>
         ${notes.length ? notes.map((n) => `<a class="bellitem" role="menuitem" href="${n.href}"><span class="bellsrc">${esc(n.src || "Update")}</span><span class="belltitle">${esc(n.title)}</span>${n.sub ? `<span class="bellsub">${esc(String(n.sub).slice(0, 180))}</span>` : ""}${n.when ? `<span class="belltime">${esc(n.when)}</span>` : ""}</a>`).join("") : `<span class="bellitem">No notifications waiting</span>`}
         ${notes.length ? `<form class="bellclear" method="post" action="/api/notifications/clear">${notes.map((n) => `<input type="hidden" name="fp" value="${esc(n.fp)}">`).join("")}<input type="hidden" name="back" value="${esc(url.pathname)}"><button class="btn" type="submit" style="width:100%">Clear notifications</button><span class="bellsub" style="margin-top:6px">Clearing only hides these alerts. Leads, clients, and deals stay in the app, and anything actionable is still on the Notifications page.</span></form>` : ""}
-      </span></span><script>(function(){var b=document.getElementById("bellbtn"),p=document.getElementById("bellpanel");if(!b||!p)return;b.addEventListener("click",function(e){e.stopPropagation();var open=p.hidden;p.hidden=!open;b.setAttribute("aria-expanded",open?"true":"false");});p.addEventListener("click",function(e){e.stopPropagation();});document.addEventListener("click",function(){p.hidden=true;b.setAttribute("aria-expanded","false");});document.addEventListener("keydown",function(e){if(e.key==="Escape"){p.hidden=true;b.setAttribute("aria-expanded","false");}});})();</script>`;
+      </div></div><script>(function(){var b=document.getElementById("bellbtn"),p=document.getElementById("bellpanel");if(!b||!p)return;b.addEventListener("click",function(e){e.stopPropagation();var open=p.hidden;p.hidden=!open;b.setAttribute("aria-expanded",open?"true":"false");});p.addEventListener("click",function(e){e.stopPropagation();});document.addEventListener("click",function(){p.hidden=true;b.setAttribute("aria-expanded","false");});document.addEventListener("keydown",function(e){if(e.key==="Escape"){p.hidden=true;b.setAttribute("aria-expanded","false");}});})();</script>`;
       const head = (title) => `
-        <p class="row"><a class="back" href="/app">&larr; Home</a><span style="display:flex;align-items:center;gap:12px"><a class="brandrow" href="/app"><img src="/logo.webp" alt="">Agent Assistant</a>${bellHtml}</span></p>
+        <div class="row" style="align-items:center"><a class="back" href="/app">&larr; Home</a><span style="display:flex;align-items:center;gap:12px"><a class="brandrow" href="/app"><img src="/logo.webp" alt="">Agent Assistant</a>${bellHtml}</span></div>
         <h1>${title}</h1>`;
       const quotaHit = /quota|rate_limit|rate limit|429/i.test(dataError);
-      const errCard = dataError ? `<div class="card"><strong>${quotaHit ? "Google needs a breather." : "Could not load your data."}</strong><br><span class="muted">${quotaHit ? "Google is asking the app to slow down for a minute. Your mail is fine, wait a moment and refresh. No need to sign in again." : "Your mail and calendar could not be reached just now. Give it a moment and refresh. If it keeps happening, open Connections and check that your accounts are still connected."}</span></div>` : "";
+      const authHit = /refresh failed: (400|401)|invalid_grant|google api (401|403)|microsoft (token failed|api) (400|401|403)|unauthorized|invalid_client/i.test(dataError);
+      const reconnectHref = providerFor(user, "mail") === "microsoft" || providerFor(user, "calendar") === "microsoft" ? "/auth/microsoft" : "/connect/google";
+      const reconnectLabel = reconnectHref === "/auth/microsoft" ? "Reconnect Microsoft" : "Reconnect Google";
+      const errCard = dataError ? `<div class="card"><strong>${quotaHit ? "Google needs a breather." : authHit ? "Your account connection needs renewing." : "Could not load your data."}</strong><br><span class="muted">${quotaHit ? "Google is asking the app to slow down for a minute. Your mail is fine, wait a moment and refresh. No need to sign in again." : authHit ? "Google or Microsoft is no longer accepting the saved connection, which happens when a sign-in expires or access is revoked. Reconnect once and your mail and calendar will load again. Nothing in the app is lost." : "Your mail and calendar could not be reached just now. Give it a moment and refresh. If it keeps happening, reconnect your account and it should clear."}</span>${quotaHit ? "" : `<div class="acts"><a class="btn primary" href="${reconnectHref}">${reconnectLabel}</a><a class="btn" href="/app/connections">Open Connections</a></div>`}</div>` : "";
 
       if (url.pathname === "/app") {
         const badge = (n) => (n > 0 ? `<span class="badge">${n}</span>` : "");
@@ -4409,7 +4423,7 @@ const server = http.createServer(async (req, res) => {
         ${head("Receipts")}
         <div class="card"><strong>$${monthTotal.toFixed(2)} this month</strong> · <span class="muted">$${yearTotal.toFixed(2)} this year</span><br><span class="muted">Snap a photo of a receipt and it is filed in your ${driveName}, in the Receipts folder inside your Agent Assistant folder, with the amount logged here for expense tracking and tax time.</span></div>
         ${filesConnected ? "" : `<div class="card"><strong>Connect Google Drive or OneDrive to save and organize receipt photos.</strong><br><span class="muted">The amounts you log still save here, but a receipt photo only files once Google Drive or OneDrive is connected. Connect it once on Connections and every photo after that saves on its own.</span><br>${connectButtons("files")}</div>`}
-        <div class="card"><form method="post" action="/api/receipts/add" data-done="Receipt saved" enctype="multipart/form-data">
+        <div class="card"><form class="receiptform" method="post" action="/api/receipts/add" data-done="Receipt saved" enctype="multipart/form-data">
           <label>Take a photo<input type="file" name="photo" accept="image/*" capture="environment"></label>
           <label>Or choose from your gallery<input type="file" name="photo" accept="image/*,.pdf"></label>
           <label>Amount $<input type="number" name="amount" step="0.01" min="0" inputmode="decimal" placeholder="0.00"></label>
